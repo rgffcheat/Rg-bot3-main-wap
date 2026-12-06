@@ -294,3 +294,11 @@ Files changed: web.py, db.py, bot.py, rgapi.py  (main.py unchanged - your PREMIU
    Used on: plan line "(Out of Stock)", the red Out of Stock button, product button in the shop list, checkout screen,
    and the "Reason: Out of stock" line in ORDER FAILED messages. Change the ID in main.py to use another emoji.
    (Pop-up alerts after a tap cannot show premium emoji - Telegram limit - they keep the normal ❌.)
+
+================ V23 - CUSTOMER FEEDBACK CHANNEL ================
+Website -> Settings -> "Customer feedback channel": ON/OFF, channel link (or chat ID), bot username for the button, button text,
+message text (premium emoji: emoji{ID}), "send a test post" button. Every delivered purchase (wallet / UPI / Binance) is posted masked:
+Buyer D****n, 5*******9, K*********7. Payment method / API is never shown. The bot must be ADMIN of the channel.
+V23b: premium emoji slot for every place in the feedback message, channel is detected automatically when the bot is made admin
+(private invite links t.me/+... cannot be used by Telegram bots - add the bot as admin, or use the -100... chat ID).
+V23c: feedback post can go into a group TOPIC (paste the topic link).

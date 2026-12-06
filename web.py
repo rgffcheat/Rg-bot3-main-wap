@@ -216,6 +216,22 @@ Webhook URL to set in your gateway: <code>{{ webhook_url() }}</code></p></div>
 <label>Key delivery failed</label><select name="notify_fail"><option value="1" {{ 'selected' if gs('notify_fail')!='0' }}>ON</option><option value="0" {{ 'selected' if gs('notify_fail')=='0' }}>OFF</option></select>
 <label>New user verified</label><select name="notify_newuser"><option value="1" {{ 'selected' if gs('notify_newuser')!='0' }}>ON</option><option value="0" {{ 'selected' if gs('notify_newuser')=='0' }}>OFF</option></select>
 <button type="submit" formaction="/notifications/test">Send sample messages to my Telegram</button></div>
+<div class="card"><h3>Customer feedback channel</h3>
+<p class="mu">Every delivered purchase is posted to your channel with the buyer name, user ID and key <b>hidden</b> (AB******YZ). The payment method / API is never shown. Add the bot as <b>admin</b> of the channel first.</p>
+<p class="mu">Posting bot: <b>@{{ fb_me }}</b> &mdash; this exact bot must be <b>admin</b> of the channel.
+{% if fb_det %}<br>Detected channels: {% for cid, title in fb_det %}<button type="submit" formaction="/feedback/use?chat={{ cid }}">Use: {{ title }}</button> {% endfor %}{% else %}<br>No channel detected yet: add the bot as admin of the channel (or post any message there) and reload this page.{% endif %}</p>
+<label>Post purchases to the channel</label><select name="fb_on"><option value="1" {{ 'selected' if gs('fb_on')=='1' }}>ON</option><option value="0" {{ 'selected' if gs('fb_on')!='1' }}>OFF</option></select>
+<label>Channel link or chat ID (https://t.me/yourchannel, @yourchannel or -100...)</label><input name="fb_chat" value="{{ gs('fb_chat') }}" placeholder="https://t.me/yourchannel">
+<label>Bot username for the button (empty = this bot)</label><input name="fb_bot" value="{{ gs('fb_bot') }}" placeholder="@YourBotUsername">
+<label>Button text</label><input name="fb_btn" value="{{ gs('fb_btn') }}" placeholder="Buy Your Keys">
+<label>Button premium emoji ID (optional)</label><input name="fb_btn_emoji" value="{{ gs('fb_btn_emoji') }}" placeholder="digits only">
+<p class="mu"><b>Premium emoji, one for each place</b> (digits only; empty = normal emoji / none)</p>
+{% for a, fbk, lab in fb_slots %}<label>{{ fbk }} {{ lab }}</label><input name="fb_e_{{ a }}" value="{{ gs('fb_e_' ~ a) }}" placeholder="premium emoji ID">{% endfor %}
+<label>Message text (put <code>{e_title}</code> <code>{e_buyer}</code> <code>{e_uid}</code> <code>{e_product}</code> <code>{e_plan}</code> <code>{e_qty}</code> <code>{e_key}</code> <code>{e_status}</code> where each emoji should appear)</label><textarea name="fb_text" rows="12">{{ fb_text_now }}</textarea>
+<p class="mu">Fill-ins: <code>{buyer}</code> <code>{uid}</code> <code>{product}</code> <code>{plan}</code> <code>{qty}</code> <code>{key}</code>. Bold etc: <code>&lt;b&gt;text&lt;/b&gt;</code>, <code>&lt;code&gt;{key}&lt;/code&gt;</code>.<br>
+<b>Premium emoji:</b> write <code>🗿{5368324170671202286}</code> (normal emoji + <b>{premium ID}</b>) anywhere in the text.</p>
+<p class="mu">Last result: <b>{{ gs('fb_last') or '-' }}</b></p>
+<button type="submit" formaction="/feedback/test">Save first, then press: send a test post to the channel</button></div>
 <div class="card"><h3>Store screen &amp; sign-up</h3>
 <label>Phone number verification at /start</label><select name="verify_on"><option value="1" {{ 'selected' if gs('verify_on')!='0' }}>ON (ask phone number)</option><option value="0" {{ 'selected' if gs('verify_on')=='0' }}>OFF (no phone needed)</option></select>
 <label>Shop screen lines (one per line, shown under "Product Lineup")</label><textarea name="shop_bullets" rows="5">{{ gs('shop_bullets') }}</textarea>
@@ -755,6 +771,26 @@ def notifications_test():
     return redirect("/settings")
 
 
+@app.route("/feedback/use", methods=["POST"])
+def feedback_use():
+    c = request.args.get("chat", "").strip()
+    if c.lstrip("-").isdigit():
+        _, th0 = bot.fb_dest(db.get("fb_chat"))
+        db.put("fb_chat", c + (":" + th0 if th0 else ""))
+        flash("Channel selected.")
+    return redirect("/settings")
+
+
+@app.route("/feedback/test", methods=["POST"])
+def feedback_test_route():
+    for k in ("fb_on", "fb_chat", "fb_bot", "fb_btn", "fb_btn_emoji", "fb_text") + tuple("fb_e_" + a for a, _, _ in db.FB_SLOTS):
+        if k in request.form:
+            db.put(k, request.form[k].strip())
+    ok, msg = bot.feedback_test()
+    flash(("Test post sent to the channel. " if ok else "Test failed: ") + msg)
+    return redirect("/settings")
+
+
 @app.route("/products/emoji", methods=["POST"])
 def products_emoji():
     f = request.form
@@ -846,6 +882,9 @@ def settings():
                     continue
                 if k == "btn_color" and v not in ("auto", "blue", "green", "red", "plain"):
                     continue
+                if (k == "fb_btn_emoji" or k.startswith("fb_e_")) and v and not v.isdigit():
+                    flash("Premium emoji ID must be digits only (%s)" % k)
+                    continue
                 if k == "deep_bold" and v not in ("0", "1"):
                     continue
                 if k == "gw_base":
@@ -867,7 +906,8 @@ def settings():
                 db.put(k, v)
         flash("Saved")
         return redirect("/settings")
-    return page("settings", tab="settings", rate_keys=list(db.RATES))
+    return page("settings", tab="settings", rate_keys=list(db.RATES), fb_slots=db.FB_SLOTS, fb_text_now=bot.fb_template(),
+                fb_det=bot.fb_detected(), fb_me=bot.BOT_USERNAME.get("v") or "?")
 
 
 @app.route("/users")

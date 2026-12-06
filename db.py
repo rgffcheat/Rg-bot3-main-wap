@@ -133,7 +133,50 @@ EMOJI_GROUPS = [
                          "n_chat", "n_box"]),
 ]
 
+FB_OLD_DEFAULT = (
+    "🗿 <b>NEW PURCHASE DELIVERED</b>\n"
+    "━━━━━━━━━━━━━━━━━━\n\n"
+    "<b>Buyer:</b> {buyer}\n"
+    "<b>User ID:</b> {uid}\n\n"
+    "🛒 <b>Product:</b> {product}\n"
+    "<b>Plan:</b> {plan}\n"
+    "<b>Quantity:</b> {qty}\n\n"
+    "<b>Key:</b> <code>{key}</code>\n"
+    "✅ <b>Status:</b> Delivered Successfully\n\n"
+    "━━━━━━━━━━━━━━━━━━"
+)
+FB_DEFAULT_TEXT = (
+    "{e_title} <b>NEW PURCHASE DELIVERED</b>\n"
+    "━━━━━━━━━━━━━━━━━━\n\n"
+    "{e_buyer} <b>Buyer:</b> {buyer}\n"
+    "{e_uid} <b>User ID:</b> {uid}\n\n"
+    "{e_product} <b>Product:</b> {product}\n"
+    "{e_plan} <b>Plan:</b> {plan}\n"
+    "{e_qty} <b>Quantity:</b> {qty}\n\n"
+    "{e_key} <b>Key:</b> <code>{key}</code>\n"
+    "{e_status} <b>Status:</b> Delivered Successfully\n\n"
+    "━━━━━━━━━━━━━━━━━━"
+)
+# one premium-emoji slot per place: (slot, normal emoji when no premium ID is set, label)
+FB_SLOTS = [("title", "🗿", "Title (top line)"), ("buyer", "", "Buyer"), ("uid", "", "User ID"),
+            ("product", "🛒", "Product"), ("plan", "", "Plan"), ("qty", "", "Quantity"),
+            ("key", "", "Key"), ("status", "✅", "Status")]
+
 SETTINGS_DEFAULTS = {
+    "fb_on": "0",
+    "fb_chat": "",
+    "fb_bot": "",
+    "fb_btn": "Buy Your Keys",
+    "fb_btn_emoji": "",
+    "fb_text": FB_DEFAULT_TEXT,
+    "fb_e_title": "",
+    "fb_e_buyer": "",
+    "fb_e_uid": "",
+    "fb_e_product": "",
+    "fb_e_plan": "",
+    "fb_e_qty": "",
+    "fb_e_key": "",
+    "fb_e_status": "",
     "shop_name": "RG CHEAT SHOP",
     "min_dep": "1",
     "max_dep": "10000",

@@ -1084,6 +1084,8 @@ def confirm_topup_text(u, amount, order_id, new_bal):
 
 def notify_purchase(u, o, method, force=False):
     """admin: a user / reseller bought a key"""
+    if not force:
+        bg(post_feedback, u, o)             # customer-feedback channel (never blocks / never breaks a purchase)
     if not force and db.get("notify_purchase") == "0":
         return
     cust = tree([
@@ -1105,6 +1107,170 @@ def notify_purchase(u, o, method, force=False):
     ])
     admin_send(f"{E('n_alert')} <b>NEW HACK PURCHASE NOTIFICATION!</b> {E('n_alert')}\n{LINE}\n\n"
                f"<b>CUSTOMER</b>\n{cust}\n\n<b>ORDER</b>\n{order}", contact_kb(u))
+
+
+# ------------------------------------------------------------------ customer feedback channel
+# Every delivered purchase (bot) is posted - masked - to the channel saved in Settings -> "Customer feedback channel".
+def mask_edge(s, front=1, back=1):
+    """first letter + one * for every hidden letter + last letter  (real value, only the middle is hidden)"""
+    s = str(s or "").strip()
+    if len(s) <= front + back:
+        return s
+    return s[:front] + "*" * (len(s) - front - back) + s[-back:]
+
+
+def mask_name(name):
+    name = str(name or "").strip()
+    pure = "".join(ch for ch in name if ch.isalnum())
+    return mask_edge(pure if pure else name)
+
+
+def fb_dest(v):
+    """channel / group / TOPIC link, @name, chat id, or 'chatid:topicid'  ->  (chat, topic_id or None)"""
+    v = (v or "").strip()
+    if not v:
+        return None, None
+    m = re.match(r"^(-?\d+):(\d+)$", v)
+    if m:
+        return m.group(1), m.group(2)
+    if v.lstrip("-").isdigit():
+        return v, None
+    m = re.match(r"^(?:https?://)?(?:t|telegram)\.me/c/(\d+)(?:/(\d+))?", v, re.I)
+    if m:
+        return "-100" + m.group(1), m.group(2)
+    m = re.match(r"^(?:https?://)?(?:t|telegram)\.me/([A-Za-z0-9_]{4,})(?:/(\d+))?(?:/\d+)?/?(?:\?.*)?$", v, re.I)
+    if m and m.group(1).lower() not in ("joinchat", "c", "addlist"):
+        return "@" + m.group(1), m.group(2)
+    if re.match(r"^@[A-Za-z0-9_]{4,}$", v):
+        return v, None
+    return None, None
+
+
+def fb_chat_id(v):
+    return fb_dest(v)[0]
+
+
+_FB_TAGS = ("b", "i", "u", "s", "code", "pre", "blockquote")
+
+
+def fb_template():
+    t = db.get("fb_text") or ""
+    return db.FB_DEFAULT_TEXT if (not t.strip() or t.strip() == db.FB_OLD_DEFAULT.strip()) else t
+
+
+def fb_slot(name):
+    fb = dict((a, c) for a, c, _ in db.FB_SLOTS).get(name, "")
+    eid = (db.get("fb_e_" + name) or "").strip()
+    return f'<tg-emoji emoji-id="{eid}">{fb or "⭐"}</tg-emoji>' if eid.isdigit() else fb
+
+
+def fb_render(u, o):
+    """channel message text from the template in Settings (premium emoji + masked values)"""
+    t = rich(fb_template())
+    for tg in _FB_TAGS:                                   # admin may use <b> <i> <u> <s> <code> <pre> <blockquote>
+        t = t.replace(f"&lt;{tg}&gt;", f"<{tg}>").replace(f"&lt;/{tg}&gt;", f"</{tg}>")
+    vals = {
+        "buyer": esc(mask_name(g(u, "name") or g(u, "username"))),
+        "uid": esc(mask_edge(g(u, "id"))),
+        "product": esc(o["product"]),
+        "plan": esc(o["plan"]),
+        "qty": "1",
+        "key": esc(mask_edge(o["key"])),
+    }
+
+    def put(m):
+        if m.group(1):
+            return vals[m.group(1)]
+        e = fb_slot(m.group(2))
+        return e + (m.group(3) if e else "")             # empty slot: no emoji and no leftover space
+    return re.sub(r"\{(buyer|uid|product|plan|qty|key)\}|\{e_(title|buyer|uid|product|plan|qty|key|status)\}( ?)", put, t)
+
+
+def fb_chat_seen(chat, present=True):
+    """bot was added to / removed from a channel (or saw a channel post) -> remember it"""
+    try:
+        d = json.loads(db.get("fb_chats") or "{}")
+        cid = str(chat.get("id"))
+        if present:
+            d[cid] = chat.get("title") or chat.get("username") or cid
+        else:
+            d.pop(cid, None)
+        db.put("fb_chats", json.dumps(d))
+    except Exception:
+        pass
+
+
+def fb_detected():
+    try:
+        d = json.loads(db.get("fb_chats") or "{}")
+        return list(d.items()) if isinstance(d, dict) else []
+    except Exception:
+        return []
+
+
+def fb_target():
+    c, th = fb_dest(db.get("fb_chat"))
+    if c:
+        return c, th
+    det = fb_detected()
+    return (det[0][0], None) if len(det) == 1 else (None, None)
+
+
+def fb_kb():
+    un = (db.get("fb_bot") or BOT_USERNAME.get("v") or "").strip()
+    un = re.sub(r"^(?:https?://)?(?:t|telegram)\.me/", "", un, flags=re.I).lstrip("@").split("?")[0].strip("/")
+    if not un:
+        return None
+    eid = (db.get("fb_btn_emoji") or "").strip()
+    btn = B(db.get("fb_btn") or "Buy Your Keys", url=f"https://t.me/{un}", style="primary",
+            eid=eid if eid.isdigit() else None, fb="🔑" if eid.isdigit() else None)
+    return KB([btn])
+
+
+def post_feedback(u, o, test=False):
+    """post the masked purchase to the feedback channel. Returns (ok, message). Never raises."""
+    try:
+        if not test and db.get("fb_on") != "1":
+            return False, "Feedback channel is OFF"
+        chat, thread = fb_target()
+        if not chat:
+            msg = ("Channel not found. A private invite link (t.me/+...) cannot be used. Add this bot as ADMIN of the channel "
+                   "(it is detected automatically), or type the chat ID -100... / a public @channel")
+            db.put("fb_last", msg)
+            return False, msg
+        text, kb = fb_render(u, o), fb_kb()
+        r = {"ok": False}
+        for th in ([thread, None] if thread else [None]):          # topic link that is not a topic -> post without it
+            def go(t, k):
+                return api("sendMessage", chat_id=chat, text=t, parse_mode="HTML", reply_markup=k, message_thread_id=th,
+                           link_preview_options=json.dumps({"is_disabled": True}))
+            r = go(text, kb)
+            if not r.get("ok") and kb:
+                r = go(text, None)                           # button / premium problem -> still post the message
+            if not r.get("ok"):
+                r = api("sendMessage", chat_id=chat, text=re.sub(r"<[^>]+>", "", text), message_thread_id=th,
+                        link_preview_options=json.dumps({"is_disabled": True}))
+            if r.get("ok") or "thread" in r.get("description", "").lower() or "topic" in r.get("description", "").lower():
+                if r.get("ok"):
+                    break
+            else:
+                break
+        if r.get("ok"):
+            msg = "Posted OK " + now_ist()
+        else:
+            d = r.get("description", "error")
+            msg = "FAILED: " + d + (f" -> add THIS bot (@{BOT_USERNAME.get('v','?')}) as ADMIN of the channel with permission Post messages" if any(w in d.lower() for w in ("chat not found", "forbidden", "rights", "member")) else "")
+        db.put("fb_last", msg)
+        return bool(r.get("ok")), msg
+    except Exception as e:
+        traceback.print_exc()
+        return False, "error: " + str(e)[:150]
+
+
+def feedback_test():
+    u, o = sample_data()
+    u["name"], u["id"], o["key"] = "Sample User", 5012345679, "RE1234567890ABCD4X"
+    return post_feedback(u, o, test=True)
 
 
 def notify_topup(u, amount, prev, cur, order_id, utr, method, force=False):
@@ -2526,6 +2692,13 @@ _locks = {}
 
 def process(u):
     try:
+        mc, cp = u.get("my_chat_member"), u.get("channel_post")
+        if mc and (mc.get("chat") or {}).get("type") in ("channel", "supergroup", "group"):
+            fb_chat_seen(mc["chat"], (mc.get("new_chat_member") or {}).get("status") in ("administrator", "creator", "member"))
+            return
+        if cp:
+            fb_chat_seen(cp["chat"], True)
+            return
         src = u.get("message") or u.get("callback_query") or {}
         uid = (src.get("from") or {}).get("id", 0)
         cq = u.get("callback_query")
@@ -2643,7 +2816,7 @@ def poll_loop(gen):
         url = API
         try:
             r = S.post(url + "getUpdates", data={"offset": offset, "timeout": 50,
-                       "allowed_updates": json.dumps(["message", "callback_query"])}, timeout=70).json()
+                       "allowed_updates": json.dumps(["message", "callback_query", "my_chat_member", "channel_post"])}, timeout=70).json()
         except Exception as e:
             print("poll error:", e)
             time.sleep(3)
