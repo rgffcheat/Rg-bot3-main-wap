@@ -274,7 +274,10 @@ def api_purchase():
 
     res, unknown = None, False
     try:
-        if pl["api_plan_id"]:                     # product bought from the main panel: reserve money -> buy key -> refund if refused
+        r0 = db.buy(uid, plid, soft=True) if pl["api_plan_id"] else None      # manual keys first, API only when they are finished
+        if r0 is not None and r0[0] != "nokey":
+            res = r0
+        elif pl["api_plan_id"]:                   # product bought from the main panel: reserve money -> buy key -> refund if refused
             r = db.api_reserve(uid, plid)
             if r[0] != "go":
                 res = r

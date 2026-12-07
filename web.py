@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 from jinja2 import DictLoader
 import io, csv, threading
 import json
-import db, bot, backup, gateway, panel, secure, rgapi
+import db, bot, backup, paysys, panel, secure, rgapi
 try:
     import segno
 except Exception:
@@ -151,7 +151,7 @@ HOME = """{% extends 'base.html' %}{% block body %}<div class="ph"><h1>Dashboard
 <a href="/products/new">➕ Add product</a><a href="/products">🛍️ Products</a><a href="/categories">🗂️ Categories</a><a href="/panel/products">🔌 Panel products</a>
 <a href="/orders">🧾 Orders</a><a href="/users">👥 Users</a><a href="/broadcast">📣 Broadcast</a><a href="/settings">⚙️ Settings</a></div></div>
 <div class="card"><h3>Connections</h3><p style="margin:0">Panel API: <span class="bd {{ 'ok' if gs('panel_connected')=='1' else 'no' }}">{{ 'Connected' if gs('panel_connected')=='1' else 'Not connected' }}</span>
-&nbsp; Payment gateway: <span class="bd {{ 'ok' if gs('gw_connected')=='1' else 'no' }}">{{ 'Connected' if gs('gw_connected')=='1' else 'Not connected' }}</span>
+&nbsp; Payment System: <span class="bd {{ 'ok' if gs('ps_connected')=='1' else 'no' }}">{{ (gs('ps_active')|upper ~ ' ON') if gs('ps_connected')=='1' else 'Not connected' }}</span>
 &nbsp; Maintenance: <span class="bd {{ 'wt' if gs('maint')=='1' else 'ok' }}">{{ 'ON' if gs('maint')=='1' else 'OFF' }}</span></p></div>{% endblock %}"""
 
 EMOJIS = """{% extends 'base.html' %}{% block body %}<h1>Premium Emoji</h1>
@@ -197,17 +197,22 @@ SETTINGS = """{% extends 'base.html' %}{% block body %}<div class="ph"><h1>Setti
 <label>Telegram username or link</label><input name="support_tg" value="{{ gs('support_tg') }}" placeholder="@username">
 <label>WhatsApp support</label><select name="support_wa_on"><option value="1" {{ 'selected' if gs('support_wa_on')=='1' }}>ON</option><option value="0" {{ 'selected' if gs('support_wa_on')!='1' }}>OFF</option></select>
 <label>WhatsApp number (with country code)</label><input name="support_wa" value="{{ gs('support_wa') }}" placeholder="919XXXXXXXXX"></div>
-<div class="card"><h3>Payment Gateway (UPI QR, automatic)</h3>
-<p class="mu">Choose the gateway, paste the <b>API token</b> and press <b>Save &amp; Connect</b>. QR is created, payment is detected automatically and the key is delivered / wallet is credited.</p>
-<label>Gateway</label><select name="gw_gateway"><option value="paytm" {{ 'selected' if gs('gw_gateway')!='fampay' }}>Paytm</option><option value="fampay" {{ 'selected' if gs('gw_gateway')=='fampay' }}>FamPay</option></select>
-<label>API token</label><input name="gw_token" value="{{ gs('gw_token') }}" autocomplete="off" placeholder="paste API key from your gateway">
-<label>Gateway Base URL (change this when you move your gateway)</label><input name="gw_base" value="{{ gs('gw_base') or 'https://paymentgateway-0km8.onrender.com' }}">
-<label>Webhook signing secret (optional - from gateway dashboard &rarr; Webhooks)</label><input name="gw_webhook_secret" value="{{ gs('gw_webhook_secret') }}" autocomplete="off">
-<label>Payment page name (shown to customer)</label><input name="pay_name" value="{{ gs('pay_name') }}">
+<div class="card"><h3>Payment System (UPI QR, automatic)</h3>
+<p class="mu">Built into the bot - no API, no server link, no token. Fill the account(s), choose which one is <b>ON</b>, press <b>Save &amp; Connect</b>. The QR is made from the ON account, the payment is detected automatically, then the key is delivered / wallet is credited.</p>
+<label>ON account (QR is created from this one)</label><select name="ps_active"><option value="" {{ 'selected' if gs('ps_active') not in ('paytm','fampay') }}>OFF</option><option value="paytm" {{ 'selected' if gs('ps_active')=='paytm' }}>Paytm</option><option value="fampay" {{ 'selected' if gs('ps_active')=='fampay' }}>FamPay</option></select>
+<p class="mu" style="margin-top:14px"><b>PAYTM</b></p>
+<label>Paytm Merchant ID (MID)</label><input name="ps_pt_mid" value="{{ gs('ps_pt_mid') }}" autocomplete="off">
+<label>Paytm UPI ID</label><input name="ps_pt_upi" value="{{ gs('ps_pt_upi') }}" placeholder="name@paytm" autocomplete="off">
+<label>Paytm shop name</label><input name="ps_pt_shop" value="{{ gs('ps_pt_shop') }}" placeholder="{{ gs('shop_name') }}">
+<p class="mu" style="margin-top:14px"><b>FAMPAY</b></p>
+<label>FamPay Gmail</label><input name="ps_fp_gmail" value="{{ gs('ps_fp_gmail') }}" placeholder="you@gmail.com" autocomplete="off">
+<label>Gmail App Password (16 letters)</label><input name="ps_fp_pw" type="password" value="{{ gs('ps_fp_pw') }}" autocomplete="off">
+<label>FamPay UPI ID</label><input name="ps_fp_upi" value="{{ gs('ps_fp_upi') }}" placeholder="name@fam" autocomplete="off">
+<label>FamPay shop name</label><input name="ps_fp_shop" value="{{ gs('ps_fp_shop') }}" placeholder="{{ gs('shop_name') }}">
+<p class="mu" style="margin-top:14px"><b>Timer</b></p>
 <label>Payment valid for (minutes)</label><input name="pay_expire" value="{{ gs('pay_expire') }}">
-<button type="submit" formaction="/gateway/connect">Save &amp; Connect</button>
-<p class="mu">Status: <b class="{{ 'ok' if gs('gw_connected')=='1' else 'no' }}">{{ 'Connected' if gs('gw_connected')=='1' else ('Token saved - press Save & Connect' if gw_on() else 'Not connected') }}</b><br>
-Webhook URL to set in your gateway: <code>{{ webhook_url() }}</code></p></div>
+<button type="submit" formaction="/paysys/connect">Save &amp; Connect</button>
+<p class="mu">Status: <b class="{{ 'ok' if gs('ps_connected')=='1' else 'no' }}">{{ ('Connected - ' ~ (gs('ps_active')|upper) ~ ' is ON') if gs('ps_connected')=='1' else ('Saved - press Save & Connect' if gw_on() else 'Not connected / OFF') }}</b>{% if ps_err() %}<br><span class="no">{{ ps_err() }}</span>{% endif %}</p></div>
 <div class="card"><h3>Admin notifications</h3>
 <p class="mu">You get a Telegram message for every new purchase, wallet top-up, failed key delivery and new verified user. Each message has a <b>Contact User</b> button.</p>
 <label>Send notifications to (chat ID of a group / channel - empty = your admin Telegram)</label><input name="notify_chat" value="{{ gs('notify_chat') }}" placeholder="e.g. -1001234567890">
@@ -377,7 +382,7 @@ PRODUCT = """{% extends 'base.html' %}{% block body %}<h1>{{ p.name }}</h1>
 <td>{% set pp_ = pl.name|pp %}{% if pp_ %}<input form="{{ fid }}" name="dur" value="{{ pp_[0] }}" style="width:70px"> <select form="{{ fid }}" name="unit" style="width:90px"><option value="hours" {{ 'selected' if pp_[1]=='hours' }}>Hours</option><option value="days" {{ 'selected' if pp_[1]=='days' }}>Days</option></select>{% else %}<input form="{{ fid }}" name="name" value="{{ pl.name }}">{% endif %}</td><td class="mu">{% if pl.api_plan_id %}₹{{ '%.2f'|format(pl.base_price) }}<br>API #{{ pl.api_plan_id }}{% else %}-{% endif %}</td><td><input form="{{ fid }}" name="price" value="{{ pl.price }}" style="width:80px"></td><td><input form="{{ fid }}" name="rprice" value="{{ pl.rprice }}" style="width:80px"></td>
 <td><select form="{{ fid }}" name="active"><option value="1" {{ 'selected' if pl.active }}>Yes</option><option value="0" {{ 'selected' if not pl.active }}>No</option></select></td>
 <td><select form="{{ fid }}" name="oos" style="min-width:120px"><option value="0" {{ 'selected' if not pl.oos }}>✅ In stock</option><option value="1" {{ 'selected' if pl.oos }}>❌ Out of Stock</option></select></td>
-<td>{% if pl.oos %}<span class="bd no">OUT OF STOCK</span><br>{% endif %}{% if pl.api_plan_id %}auto / {{ pl.sold }}<br><span class="mu">{{ 'price: manual' if pl.manual else 'price: auto' }}</span>{% else %}{{ pl.stock if not pl.oos else 0 }} / {{ pl.sold }}<br><a class="lk" href="/plans/{{ pl.id }}">Manage keys</a>{% endif %}</td>
+<td>{% if pl.oos %}<span class="bd no">OUT OF STOCK</span><br>{% endif %}{% if pl.api_plan_id %}{{ pl.mkeys }} manual, then API / {{ pl.sold }}<br><a class="lk" href="/plans/{{ pl.id }}">Add / manage keys</a><br><span class="mu">{{ 'price: manual' if pl.manual else 'price: auto' }}</span>{% else %}{{ pl.stock if not pl.oos else 0 }} / {{ pl.sold }}<br><a class="lk" href="/plans/{{ pl.id }}">Manage keys</a>{% endif %}</td>
 <td style="white-space:nowrap"><form id="{{ fid }}" method="post" style="display:inline;margin:0"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="plan_id" value="{{ pl.id }}">
 <button name="a" value="saveplan" style="margin:0">Save</button> {% if pl.oos %}<button name="a" value="instock" class="grn" style="margin:0" title="sell this plan again">In stock</button>{% else %}<button name="a" value="outstock" class="red" style="margin:0" title="show Out of Stock in the bot">Out of Stock</button>{% endif %} {% if pl.api_plan_id and pl.manual %}<button name="a" value="autoprice" style="margin:0" title="go back to the automatic % price">Auto</button> {% endif %}<button name="a" value="delplan" class="red" style="margin:0" onclick="return confirm('Delete plan and unsold keys?')">X</button></form></td></tr>{% endfor %}</table></div>
 <div class="card"><h3>Add plans</h3><form method="post"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="a" value="addplans">
@@ -388,7 +393,8 @@ document.getElementById('rows').appendChild(d)}addRow();</script>
 <button>Save plans</button></form></div>{% endblock %}"""
 
 PLAN = """{% extends 'base.html' %}{% block body %}<h1>{{ pl.pname }} · {{ pl.name }}</h1>
-<p class="mu"><a class="lk" href="/products/{{ pl.product_id }}">← back to product</a> · In stock: <b>{{ pl.stock }}</b></p>
+<p class="mu"><a class="lk" href="/products/{{ pl.product_id }}">← back to product</a> · {% if pl.api_plan_id %}Manual keys left: <b>{{ pl.mkeys }}</b>{% else %}In stock: <b>{{ pl.stock }}</b>{% endif %}</p>
+{% if pl.api_plan_id %}<div class="card"><p class="mu">This plan is connected to the <b>panel API</b>. Keys you add here are sold <b>FIRST</b> (to the bot, wallet, UPI/QR and RGAPI buyers). When they are all sold, the key is delivered from the <b>panel API</b> automatically &mdash; the plan never shows Out of Stock because of this. Delete a key here and it will not be sold.</p></div>{% endif %}
 <div class="card"><h3>Add keys</h3><form method="post"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="a" value="add">
 <label>One key per line (duplicates are skipped)</label><textarea name="keys" rows="8" required></textarea><button>Add keys</button></form></div>
 <div class="card tw"><h3>Unsold keys (first 200)</h3><table>{% for k in keys %}<tr><td><code>{{ k.code }}</code></td><td>
@@ -569,8 +575,8 @@ def public_url():
     return (bot.PUBLIC_URL or request.host_url.rstrip("/"))
 
 
-app.jinja_env.globals.update(public_url=public_url, csrf=csrf, gs=lambda k: db.get(k), plink=bot.product_link, cats=lambda: db.cats(False), gw_on=gateway.configured,
-                             webhook_url=lambda: public_url() + "/webhook/gateway")
+app.jinja_env.globals.update(public_url=public_url, csrf=csrf, gs=lambda k: db.get(k), plink=bot.product_link, cats=lambda: db.cats(False), gw_on=paysys.configured,
+                             ps_err=lambda: paysys.status_line()[1])
 app.jinja_env.filters["dts"] = lambda t: datetime.fromtimestamp(t or 0, IST).strftime("%d %b %Y %H:%M") if t else "-"
 app.jinja_env.filters["ts"] = lambda t: datetime.fromtimestamp(t or 0, IST).strftime("%d %b %H:%M")
 
@@ -585,7 +591,7 @@ def dev_id():
 
 @app.before_request
 def guard():
-    if request.endpoint in ("health", "static", "pay_page", "pay_status", "gw_webhook") or request.blueprint == "rgapi":
+    if request.endpoint in ("health", "static", "pay_page", "pay_status") or request.blueprint == "rgapi":
         return
     dev = dev_id()
     # Telegram-verified admins (tg_login / tg_auth) are never blocked by a ban made against somebody else
@@ -876,10 +882,14 @@ def settings():
                     continue
                 if k == "pay_expire" and not (v.isdigit() and 1 <= int(v) <= 60):
                     continue
-                if k == "gw_token" and v != db.get("gw_token"):
-                    db.put("gw_connected", "0")
-                if k == "gw_gateway" and v not in ("paytm", "fampay"):
+                if k == "ps_connected":
                     continue
+                if k.startswith("ps_") and v != db.get(k):
+                    db.put("ps_connected", "0")
+                if k == "ps_active" and v not in ("", "paytm", "fampay"):
+                    continue
+                if k == "ps_fp_pw":
+                    v = "".join(v.split())
                 if k == "btn_color" and v not in ("auto", "blue", "green", "red", "plain"):
                     continue
                 if (k == "fb_btn_emoji" or k.startswith("fb_e_")) and v and not v.isdigit():
@@ -887,10 +897,6 @@ def settings():
                     continue
                 if k == "deep_bold" and v not in ("0", "1"):
                     continue
-                if k == "gw_base":
-                    v = v.rstrip("/")
-                    if v and not v.startswith("http"):
-                        v = "https://" + v
                 if k == "ref_percent":
                     try:
                         if not 0 <= float(v) <= 100:
@@ -1401,65 +1407,26 @@ def pay_status(token):
     return {"status": p["status"] if p else "none"}
 
 
-@app.route("/gateway/connect", methods=["POST"])
-def gateway_connect():
+@app.route("/paysys/connect", methods=["POST"])
+def paysys_connect():
     f = request.form
-    for k in ("gw_gateway", "gw_token", "gw_base", "gw_webhook_secret", "pay_name", "pay_expire"):
+    keys = ("ps_active", "ps_pt_mid", "ps_pt_upi", "ps_pt_shop",
+            "ps_fp_gmail", "ps_fp_pw", "ps_fp_upi", "ps_fp_shop", "pay_expire")
+    for k in keys:
         if k not in f:
             continue
         v = f[k].strip()
-        if k == "gw_gateway" and v not in ("paytm", "fampay"):
+        if k == "ps_active" and v not in ("", "paytm", "fampay"):
             continue
         if k == "pay_expire" and not (v.isdigit() and 1 <= int(v) <= 60):
             continue
-        if k == "gw_base":
-            v = v.rstrip("/")
-            if v and not v.startswith("http"):
-                v = "https://" + v
+        if k == "ps_fp_pw":
+            v = "".join(v.split())
         db.put(k, v)
-    ok, msg = gateway.connect_test()
-    db.put("gw_connected", "1" if ok else "0")
+    ok, msg = paysys.connect_test()
+    db.put("ps_connected", "1" if ok else "0")
     flash(("✅ " if ok else "❌ ") + msg)
     return redirect("/settings")
-
-
-@app.route("/webhook/gateway", methods=["GET", "POST"])
-def gw_webhook():
-    if request.method == "GET":
-        return "ok"
-    raw = request.get_data(as_text=True)
-    secret = db.get("gw_webhook_secret").strip()
-    signed = False
-    if secret:
-        if not gateway.verify_signature(secret, request.headers.get("X-Payment-Gateway-Timestamp", "0"),
-                                        request.headers.get("X-Payment-Gateway-Signature", ""), raw):
-            return "bad signature", 401
-        signed = True
-    try:
-        d = json.loads(raw or "{}")
-    except ValueError:
-        d = {}
-    if not isinstance(d, dict) or d.get("event") != "payment.success" or str(d.get("status", "")).upper() != "SUCCESS":
-        return "ok"
-    no = str(d.get("order_id") or "")
-    p = db.pay_get(no) if no else None
-    if not p:
-        return "ok"
-    txn = str(d.get("transaction_id") or "")
-    if signed:
-        try:
-            paid_amt = float(d.get("amount"))
-        except (TypeError, ValueError):
-            paid_amt = None
-        want = p["pay_amount"] or p["amount"]
-        if paid_amt is not None and abs(paid_amt - want) > 0.01:
-            return "amount mismatch", 200
-        threading.Thread(target=bot.complete_pay, args=(no, txn), daemon=True).start()
-    else:
-        st, t2, _a = gateway.check(no)
-        if st == "paid":
-            threading.Thread(target=bot.complete_pay, args=(no, t2 or txn), daemon=True).start()
-    return "ok"
 
 
 @app.route("/find")

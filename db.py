@@ -194,11 +194,15 @@ SETTINGS_DEFAULTS = {
     "maint": "0",
     "maint_text": "We are updating the store. Please try again in a few minutes.",
     "low_stock": "3",
-    "gw_base": "",
-    "gw_token": "",
-    "gw_create_path": "/api/create-order",
-    "gw_check_path": "/api/check-order",
-    "gw_secret": "",
+    "ps_active": "",
+    "ps_connected": "0",
+    "ps_pt_mid": "",
+    "ps_pt_upi": "",
+    "ps_pt_shop": "",
+    "ps_fp_gmail": "",
+    "ps_fp_pw": "",
+    "ps_fp_upi": "",
+    "ps_fp_shop": "",
     "pay_expire": "5",
     "exp5_done": "0",
     "pay_name": "RG CHEAT SHOP",
@@ -208,9 +212,6 @@ SETTINGS_DEFAULTS = {
     "bot_token": "",
     "bot_admin_id": "",
     "emoji_mode": "ok",
-    "gw_gateway": "paytm",
-    "gw_webhook_secret": "",
-    "gw_connected": "0",
     "verify_on": "1",
     "force_inr": "1",
     "inr_done": "0",
@@ -381,8 +382,6 @@ def init():
         c.execute("PRAGMA optimize")
         for k, v in SETTINGS_DEFAULTS.items():
             c.execute("INSERT OR IGNORE INTO settings(k,v) VALUES(?,?)", (k, v))
-        if not (c.execute("SELECT v FROM settings WHERE k='gw_secret'").fetchone()["v"] or "").strip():
-            c.execute("UPDATE settings SET v=? WHERE k='gw_secret'", (secrets.token_hex(12),))
         for k, (fb, note) in EMOJI_DEFAULTS.items():
             c.execute("INSERT OR IGNORE INTO emojis(k,fallback,eid,note) VALUES(?,?,?,?)", (k, fb, "", note))
 
@@ -725,7 +724,8 @@ def product(pid):
 
 def plans_of(pid, active_only=True):
     q = """SELECT pl.*, CASE WHEN COALESCE(pl.oos,0)=1 THEN 0 WHEN pl.api_plan_id>0 THEN 999999 ELSE (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=0) END stock,
-           (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=1) sold
+           (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=1) sold,
+           (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=0) mkeys
            FROM plans pl WHERE pl.product_id=?"""
     if active_only:
         q += " AND pl.active=1"
@@ -736,7 +736,8 @@ def plans_of(pid, active_only=True):
 def plan(plid):
     with conn() as c:
         return c.execute("""SELECT pl.*, p.name pname, p.active pactive,
-            CASE WHEN COALESCE(pl.oos,0)=1 THEN 0 WHEN pl.api_plan_id>0 THEN 999999 ELSE (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=0) END stock
+            CASE WHEN COALESCE(pl.oos,0)=1 THEN 0 WHEN pl.api_plan_id>0 THEN 999999 ELSE (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=0) END stock,
+            (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=0) mkeys
             FROM plans pl JOIN products p ON p.id=pl.product_id WHERE pl.id=?""", (plid,)).fetchone()
 
 
@@ -803,8 +804,10 @@ def cp_get(uid, plid):
     return v[1] if v and v[0] == plid else ""
 
 
-def buy(uid, plan_id, coupon="", ext_price=None):
+def buy(uid, plan_id, coupon="", ext_price=None, soft=False):
     """Atomic purchase. ext_price = amount already paid by QR (wallet is not charged).
+    soft=True (plan connected to the panel API): if NO manual key is left, nothing is changed and ('nokey',) is returned,
+    so the caller can deliver the key from the panel API instead (manual keys are sold first, API after they finish).
     Returns ('ok', order, stock_left) | ('bal', price) | ('stock',) | ('gone',) | ('coupon', msg) | ('refund', amount)"""
     with conn() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -827,6 +830,8 @@ def buy(uid, plan_id, coupon="", ext_price=None):
         if ext_price is None and u["balance"] < price:
             return ("bal", price)
         k = None if pl["oos"] else c.execute("SELECT id, code FROM keys WHERE plan_id=? AND used=0 ORDER BY id LIMIT 1", (plan_id,)).fetchone()
+        if not k and soft and not pl["oos"]:
+            return ("nokey",)                       # manual keys finished -> the caller buys from the panel API
         if not k:
             if ext_price is not None:
                 c.execute("UPDATE users SET balance=ROUND(balance+?,2), refund_hold=ROUND(COALESCE(refund_hold,0)+?,2) WHERE id=?", (ext_price, ext_price, uid))
@@ -843,6 +848,8 @@ def buy(uid, plan_id, coupon="", ext_price=None):
         c.execute("INSERT INTO orders(order_no,user_id,product,plan,price,key,created) VALUES(?,?,?,?,?,?,?)",
                   (no, uid, pl["pname"], pl["name"], price, k["code"], now))
         left = c.execute("SELECT COUNT(*) FROM keys WHERE plan_id=? AND used=0", (plan_id,)).fetchone()[0]
+        if pl["api_plan_id"]:
+            left = 999999                           # API plan: when the manual keys finish the panel API keeps selling (no low-stock alert)
         order = {"order_no": no, "product": pl["pname"], "plan": pl["name"], "price": price, "key": k["code"],
                  "created": now, "plan_id": plan_id}
         return ("ok", order, left)

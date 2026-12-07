@@ -3,7 +3,7 @@ from datetime import datetime, timezone, timedelta
 from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
 import requests
-import db, gateway, panel, secure, bcast
+import db, paysys, panel, secure, bcast
 
 try:
     import segno
@@ -693,7 +693,7 @@ def method_err(u, m):
 def methods_for(u):
     """[(label, key, emoji_key)] key: q=gateway QR, u=UPI/local manual, b=Binance manual"""
     out = []
-    if u["currency"] == "INR" and gateway.configured():
+    if u["currency"] == "INR" and paysys.configured():
         out.append(("Pay QR", "q", "qr"))
     if not method_err(u, "upi"):
         out.append(("Pay UPI", "u", "upi"))
@@ -880,10 +880,9 @@ def send_pay_msg(chat, mid, u, pay):
 
 
 def start_qr(chat, mid, u, kind, amount, plid, code, title):
-    """create the order on the gateway and show the QR"""
+    """create the QR from the active account (Paytm / FamPay) and show it"""
     pay = db.pay_create(u["id"], kind, amount, plid, code, title)
-    hook = f"{PUBLIC_URL}/webhook/gateway" if PUBLIC_URL else ""
-    res = gateway.create(pay["pay_no"], amount, u, page_url(pay), hook)
+    res = paysys.create(pay["pay_no"], amount, u, page_url(pay))
     if not res["ok"]:
         db.pay_update(pay["pay_no"], status="cancelled")
         send(chat, f"⚠️ <b>Could not start payment.</b>\n<i>{esc(res['err'])}</i>\nPlease try again or contact support.",
@@ -1418,8 +1417,8 @@ _busy_lock = threading.Lock()
 def do_buy(uid, plid, coupon="", ext_price=None, on_go=None):
     """ONE entry point for buying a key.
     - plan with keys in the database  -> db.buy (as before)
-    - plan connected to the panel API -> money is reserved, the key is bought from the panel API,
-      and the money is returned if the panel says no.
+    - plan connected to the panel API -> manual keys (if any were added) are sold FIRST; when they are finished
+      the money is reserved, the key is bought from the panel API, and the money is returned if the panel says no.
     Returns what db.buy returns, plus  ('apifail', reason, price, refunded)  and  ('busy',)."""
     pl = db.plan(plid)
     if not pl or not pl["api_plan_id"]:
@@ -1430,6 +1429,10 @@ def do_buy(uid, plid, coupon="", ext_price=None, on_go=None):
                 return ("busy",)
             _busy.add(uid)
     try:
+        # MANUAL KEYS FIRST: keys added by hand to this plan are sold first; only when they are finished the key comes from the panel API
+        r0 = db.buy(uid, plid, coupon, ext_price, soft=True)
+        if r0[0] != "nokey":
+            return r0
         r = db.api_reserve(uid, plid, coupon, ext_price)
         if r[0] != "go":
             return r
@@ -1664,15 +1667,15 @@ def expired_text(pay, minutes):
             f"Tap /start to begin a new order.")
 
 
-_pw_pool = ThreadPoolExecutor(max_workers=8)
+_pw_pool = ThreadPoolExecutor(max_workers=12)
 
 
 def _pay_one(p, minutes, exp):
     try:
         if time.time() - p["created"] > exp:
             # one last check, then expire (a late payment is still honoured by webhook / admin)
-            if gateway.configured():
-                st0, tx0, _a = gateway.check(p["pay_no"])
+            if paysys.configured():
+                st0, tx0, _a = paysys.check(p["pay_no"])
                 if st0 == "paid":
                     complete_pay(p["pay_no"], tx0)
                     return
@@ -1683,9 +1686,9 @@ def _pay_one(p, minutes, exp):
                     api("deleteMessage", chat_id=p["chat_id"], message_id=p["msg_id"])
                 send(p["chat_id"], expired_text(p, minutes))
             return
-        if gateway.configured() and time.time() - _polled.get(p["pay_no"], 0) >= 6:
+        if paysys.configured() and time.time() - _polled.get(p["pay_no"], 0) >= 6:
             _polled[p["pay_no"]] = time.time()
-            st, txn, _a = gateway.check(p["pay_no"])
+            st, txn, _a = paysys.check(p["pay_no"])
             if st == "paid":
                 complete_pay(p["pay_no"], txn)
             elif st == "failed":
@@ -1707,7 +1710,7 @@ def pay_watch():
         try:
             minutes = int(db.get("pay_expire", "5") or 5)
             exp = minutes * 60
-            for p in db.pay_pending()[:30]:
+            for p in db.pay_pending()[:300]:
                 if p["pay_no"] in _pw_busy:
                     continue
                 _pw_busy.add(p["pay_no"])
@@ -2489,7 +2492,7 @@ def on_cb(cq):
             return
         code = db.cp_get(uid, plid)
         title = f"{pl['pname']} · {pl['name']}"
-        if gateway.configured():
+        if paysys.configured():
             ans(cq, "Creating payment...")
             start_qr(chat, mid, u, "buy", final, plid, code, title)
         elif not method_err(u, "upi"):
@@ -2530,7 +2533,7 @@ def on_cb(cq):
             return
         k = data[1]
         if k in ("q", "u"):
-            if gateway.configured():
+            if paysys.configured():
                 ans(cq, "Creating payment...")
                 start_qr(chat, mid, u, "topup", float(amt), 0, "", "Wallet Recharge")
             elif not method_err(u, "upi"):

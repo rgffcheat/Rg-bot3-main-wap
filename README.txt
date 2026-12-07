@@ -1,3 +1,15 @@
+================ V24 - BUILT-IN PAYMENT SYSTEM + MANUAL KEYS FIRST ================
+1) PAYMENT SYSTEM (no gateway / API token / webhook any more)
+   Website -> Settings -> "Payment System":  ON account = OFF / Paytm / FamPay, then "Save & Connect".
+   PAYTM : Merchant ID (MID) + UPI ID + shop name (no key). QR = UPI link made by the bot, verified with Paytm's status lookup.
+   FAMPAY: Gmail + 16-letter Gmail App Password + UPI ID + shop name. Payment is detected from the "money received" mail
+           (only real FamPay mails, DKIM pass, one mail = one order, own paise per open order).
+   "Payment valid for (minutes)" = 5 by default. Old gateway code (gateway.py, token, base URL, webhook) is removed; paysys.py replaces it.
+2) MANUAL KEYS FIRST, THEN API
+   Plans connected to the panel API now have "Add / manage keys" (Website -> Products -> product -> plan).
+   Keys you add by hand are sold FIRST (bot wallet, UPI/QR, RGAPI). When they are finished the key is delivered from the panel API
+   automatically. Plans without API work as before. The "Out of Stock" switch still stops everything.
+
 RG Shop Bot - V10 = PART 10 / 2 (FINAL)  (includes everything from V1 to V9 part 9)
 =====================================================
 Replace ALL files in your GitHub repo with these and redeploy. Old data is kept. Env variables are the same.
