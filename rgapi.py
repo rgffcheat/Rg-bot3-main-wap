@@ -1,7 +1,7 @@
 """
-V20 - RGAPI: your resellers / users connect THEIR bot or website to YOUR shop with an API token.
+V20 - API: your resellers / users connect THEIR bot or website to YOUR shop with an API token.
 
-API (header  X-API-Key: <token>) - exactly the contract that panel.py (the "Panel API" tab of every RG bot) already speaks:
+API (header  X-API-Key: <token>) - exactly the contract that panel.py (the "Panel API" tab of every bot) already speaks:
   GET  /api/v1/connect        -> {"connected": true, "username": .., "balance": ..}
   GET  /api/v1/balance        -> {"balance": ..}
   GET  /api/v1/products       -> {"products": [{"product_id", "name", "plans": [{"plan_id", "name", "price"}]}]}   (?ids=1,2)
@@ -10,7 +10,7 @@ API (header  X-API-Key: <token>) - exactly the contract that panel.py (the "Pane
   GET  /api/v1/order/<id>     -> one API order
 
 Portal (inside Telegram, no password):  /rgapi/login  ->  /rgapi/   (token, products + IDs, docs, orders)
-Admin switches it on per user:  Website -> RGAPI  (or the "RGAPI System" card on a user's profile).
+Admin switches it on per user:  Website -> API  (or the "API System" card on a user's profile).
 """
 import time, secrets, json, threading, traceback, html
 from collections import deque
@@ -40,7 +40,7 @@ def new_token():
 
 
 def enable(uid):
-    """turn RGAPI on for a user (creates the token the first time). Returns the token."""
+    """turn API on for a user (creates the token the first time). Returns the token."""
     with db.conn() as c:
         r = c.execute("SELECT api_token FROM users WHERE id=?", (uid,)).fetchone()
         if not r:
@@ -228,7 +228,7 @@ def _idem_end(uid, ref, state, order_no=""):
 def _alert(u, pl, price, reason, wallet_note, definite):
     b = _bot()
     try:
-        b.notify_key_failed(u, pl["pname"] if pl else "-", pl["name"] if pl else "-", price, "RGAPI (reseller API)", "-",
+        b.notify_key_failed(u, pl["pname"] if pl else "-", pl["name"] if pl else "-", price, "API (reseller API)", "-",
                             reason, wallet_note, paid=False, force=not definite)
     except Exception:
         traceback.print_exc()
@@ -274,10 +274,7 @@ def api_purchase():
 
     res, unknown = None, False
     try:
-        r0 = db.buy(uid, plid, soft=True) if pl["api_plan_id"] else None      # manual keys first, API only when they are finished
-        if r0 is not None and r0[0] != "nokey":
-            res = r0
-        elif pl["api_plan_id"]:                   # product bought from the main panel: reserve money -> buy key -> refund if refused
+        if pl["api_plan_id"]:                     # product bought from the main panel: reserve money -> buy key -> refund if refused
             r = db.api_reserve(uid, plid)
             if r[0] != "go":
                 res = r
@@ -314,7 +311,7 @@ def api_purchase():
             traceback.print_exc()
         _idem_end(uid, ref, "done", o["order_no"])
         fresh = db.user(uid)
-        threading.Thread(target=lambda: _bot().safe(_bot().notify_purchase, fresh, o, "RGAPI (reseller API)"), daemon=True).start()
+        threading.Thread(target=lambda: _bot().safe(_bot().notify_purchase, fresh, o, "API (reseller API)"), daemon=True).start()
         return jsonify(success=True, key=o["key"], order_id=o["order_no"], product=o["product"], plan=o["plan"],
                        price=o["price"], balance=spendable(fresh))
     _idem_end(uid, ref, "failed")
@@ -363,7 +360,7 @@ def rg_auth():
         return jsonify(ok=False, err="Telegram could not verify you. Open this page from the bot.")
     u = db.user(uid)
     if not u or not u["api_on"] or u["banned"]:
-        return jsonify(ok=False, err="RGAPI is not active on your account. Contact the shop owner.")
+        return jsonify(ok=False, err="API is not active on your account. Contact the shop owner.")
     session["rg_uid"] = uid
     session.permanent = True
     return jsonify(ok=True)
@@ -398,15 +395,15 @@ def rg_home():
 
 # ================================================================== pages
 LOGIN = r"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>RGAPI</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<title>API</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>body{margin:0;background:radial-gradient(900px 500px at 50% -10%,#2b2f77 0,#070a12 60%);color:#e9edf8;font-family:Inter,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;text-align:center}
 .c{padding:28px}.s{width:42px;height:42px;border:4px solid #222b41;border-top-color:#7c83ff;border-radius:50%;margin:0 auto 16px;animation:r .9s linear infinite}@keyframes r{to{transform:rotate(360deg)}}
 .l{font-size:22px;font-weight:800;letter-spacing:.5px;margin-bottom:18px}.l b{background:linear-gradient(90deg,#8b9cff,#22d3ee);-webkit-background-clip:text;background-clip:text;color:transparent}</style></head>
-<body><div class="c"><div class="l"><b>RG</b>API</div><div class="s" id="sp"></div><div id="m">Signing you in…</div></div>
+<body><div class="c"><div class="l"><b>API</b></div><div class="s" id="sp"></div><div id="m">Signing you in…</div></div>
 <script>
 (function(){var m=document.getElementById('m'),sp=document.getElementById('sp');
 function fail(t){sp.style.display='none';m.innerHTML='🚫 '+t}
-try{var w=window.Telegram&&Telegram.WebApp;if(!w||!w.initData){fail('Open this page from the bot: My Profile → RGAPI System.');return}
+try{var w=window.Telegram&&Telegram.WebApp;if(!w||!w.initData){fail('Open this page from the bot: My Profile → API System.');return}
 w.ready();w.expand&&w.expand();
 fetch('/rgapi/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({d:w.initData})})
 .then(function(r){return r.json()}).then(function(j){if(j.ok){location.replace('/rgapi/')}else{fail(j.err||'Not allowed.')}})
@@ -416,7 +413,7 @@ fetch('/rgapi/auth',{method:'POST',headers:{'Content-Type':'application/json'},b
 
 DASH = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#070a12">
-<title>RGAPI</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<title>API</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{--bg:#070a12;--card:#111728;--card2:#171f35;--line:#242e4a;--tx:#eaeefb;--mu:#8e99b8;--ac:#7c83ff;--ac2:#22d3ee;--ok:#34d399;--no:#f87171;--wt:#fbbf24}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}html{scroll-behavior:smooth}
@@ -471,7 +468,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{color:var(--mu);text
 #toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translate(-50%,30px);background:#1c2640;border:1px solid var(--line);color:#fff;padding:10px 18px;border-radius:99px;opacity:0;pointer-events:none;transition:.25s;font-weight:600;z-index:99}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 </style></head><body><div class="wrap">
-<div class="top"><div class="logo"><b>RG</b>API</div><span class="pill"><i></i>Active</span></div>
+<div class="top"><div class="logo"><b>API</b></div><span class="pill"><i></i>Active</span></div>
 <div class="hero"><small>Welcome back</small><h2 id="nm">-</h2><small>Available balance</small><div class="bal" id="bal">₹0.00</div>
 <div class="stats"><div class="st"><b id="s1">0</b><span>API orders</span></div><div class="st"><b id="s2">₹0</b><span>Spent via API</span></div><div class="st"><b id="s3">0</b><span>Products</span></div></div></div>
 <div class="tabs" id="tabs"><button class="tab on" data-t="connect">🔌 Connect</button><button class="tab" data-t="products">🛍️ Products</button><button class="tab" data-t="docs">📘 API Docs</button><button class="tab" data-t="orders">🧾 Orders</button></div>
@@ -481,7 +478,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{color:var(--mu);text
 <div class="fld"><label>Server URL</label><div class="box"><div class="val" id="vu"></div><button class="btn pri" data-c="url">Copy</button></div></div>
 <div class="fld"><label>API token</label><div class="box"><div class="val" id="vt"></div><button class="btn" id="eye">👁</button><button class="btn pri" data-c="token">Copy</button></div></div>
 <form method="post" action="/rgapi/regen" onsubmit="return confirm('Create a NEW token? The old token stops working immediately - update it in your bot / website.')"><input type="hidden" name="csrf" id="cs"><button class="btn red" style="margin-top:12px;width:100%">🔄 Regenerate token</button></form></div>
-<div class="card"><h3>Connect your RG bot in 1 minute</h3>
+<div class="card"><h3>Connect your bot in 1 minute</h3>
 <ol class="steps"><li>Open your bot's admin website → <b>Panel API</b>.</li>
 <li>Paste the <b>Server URL</b> and the <b>API token</b> above, then press <b>Save &amp; Connect</b>. You will see <b>Connect successful</b>.</li>
 <li>Press <b>Check Balance</b> to see your balance here, then <b>Show Products</b>.</li>

@@ -11,9 +11,34 @@ except Exception:
     segno = None
 
 app = Flask(__name__)
-app.register_blueprint(rgapi.bp)          # V20: RGAPI (/api/v1/* and /rgapi/*) has its own token / Telegram sign-in
-app.secret_key = os.getenv("SECRET_KEY") or secrets.token_hex(32)
-ADMIN_USER = os.getenv("ADMIN_USER") or "RGCHEAT"
+app.register_blueprint(rgapi.bp)          # V20: API (/api/v1/* and /rgapi/*) has its own token / Telegram sign-in
+def _stable_secret():
+    """SECRET_KEY from the environment, else one random key kept in the database - so a restart / redeploy / second worker
+    does NOT log the admin out (a new random key each start was the cause of 'Session expired or bad request')."""
+    k = os.getenv("SECRET_KEY")
+    if k:
+        return k
+    try:
+        db.init()
+        k = db.get("web_secret_key")
+        if not k or len(k) < 32:
+            k = secrets.token_hex(32)
+            db.put("web_secret_key", k)
+        return k
+    except Exception:
+        pth = os.path.join(os.path.dirname(os.path.abspath(db.DB_PATH)), ".web_secret")
+        try:
+            if os.path.exists(pth):
+                return open(pth).read().strip() or secrets.token_hex(32)
+            k = secrets.token_hex(32)
+            open(pth, "w").write(k)
+            return k
+        except Exception:
+            return secrets.token_hex(32)
+
+
+app.secret_key = _stable_secret()
+ADMIN_USER = os.getenv("ADMIN_USER") or "admin"
 ADMIN_PASS = os.getenv("ADMIN_PASS") or "909090"
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   SESSION_COOKIE_SECURE=os.getenv("RENDER_EXTERNAL_URL", "").startswith("https"),
@@ -37,7 +62,7 @@ def secure_headers(r):
     return r
 
 BASE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0a0c12">
-<title>{{ title or 'RG Admin' }}</title><style>
+<title>{{ title or (gs('shop_name') ~ ' Admin') }}</title><style>
 :root{--bg:#090b11;--side:#0e1220;--card:#131826;--card2:#182036;--line:#222b41;--tx:#e9edf8;--mu:#8a94ae;--ac:#6366f1;--ac2:#8b5cf6;--ok:#34d399;--no:#f87171;--wt:#fbbf24}
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--tx);font-family:Inter,system-ui,Segoe UI,Roboto,sans-serif;font-size:14px;line-height:1.45;-webkit-text-size-adjust:100%}
 a{color:inherit}.app{display:flex;min-height:100vh}
@@ -92,11 +117,11 @@ body.nav .side{transform:none}body.nav:after{content:"";position:fixed;inset:0;b
 .top button{margin:0;padding:7px 12px;font-size:18px;background:var(--card2);border:1px solid var(--line)}
 main{padding:16px 14px 90px}h1{font-size:19px}.bar{top:54px}}
 </style></head><body>
-{% if session.get('ok') %}{% set nav = [('Overview',[('home','/','📊','Dashboard')]),('Store',[('products','/products','🛍️','Products'),('categories','/categories','🗂️','Categories'),('panel','/panel','🔌','Panel API'),('coupons','/coupons','🎟️','Coupons')]),('Sales',[('orders','/orders','🧾','Orders'),('payments','/payments','💳','QR Payments'),('deposits','/deposits','💰','Deposits'),('find','/find','🔎','Find Order')]),('Customers',[('users','/users','👥','Users'),('rgapi','/rgapi-admin','🔑','RGAPI'),('broadcast','/broadcast','📣','Broadcast')]),('System',[('settings','/settings','⚙️','Settings'),('botcfg','/botcfg','🤖','Bot Token'),('backup','/backup','💾','Backup')])] %}
-<div class="app"><aside class="side"><div class="brand"><i>🎮</i><span>RG Admin</span></div>
+{% if session.get('ok') %}{% set nav = [('Overview',[('home','/','📊','Dashboard')]),('Store',[('products','/products','🛍️','Products'),('categories','/categories','🗂️','Categories'),('panel','/panel','🔌','Panel API'),('coupons','/coupons','🎟️','Coupons')]),('Sales',[('orders','/orders','🧾','Orders'),('payments','/payments','💳','QR Payments'),('deposits','/deposits','💰','Deposits'),('find','/find','🔎','Find Order')]),('Customers',[('users','/users','👥','Users'),('rgapi','/rgapi-admin','🔑','API'),('broadcast','/broadcast','📣','Broadcast')]),('System',[('settings','/settings','⚙️','Settings'),('admins','/admins','👥','Admins'),('botcfg','/botcfg','🤖','Bot Token'),('backup','/backup','💾','Backup')])] %}
+<div class="app"><aside class="side"><div class="brand"><i>🎮</i><span>{{ gs('shop_name') }}</span></div>
 {% for g, items in nav %}<div class="grp">{{ g }}</div>{% for k, u, ic, nm in items %}<a class="nl {{ 'on' if tab==k }}" href="{{ u }}"><span>{{ ic }}</span>{{ nm }}</a>{% endfor %}{% endfor %}
 <div class="out"><a class="nl" href="/logout"><span>🚪</span>Logout</a></div></aside>
-<div class="content"><header class="top"><button type="button" onclick="document.body.classList.toggle('nav')">☰</button><span>RG Admin</span></header>{% endif %}
+<div class="content"><header class="top"><button type="button" onclick="document.body.classList.toggle('nav')">☰</button><span>{{ gs('shop_name') }}</span></header>{% endif %}
 <main>{% for m in get_flashed_messages() %}<div class="flash">{{ m }}</div>{% endfor %}{% block body %}{% endblock %}</main>
 {% if session.get('ok') %}</div></div>{% endif %}
 <div id="toasts"></div>
@@ -137,7 +162,7 @@ document.addEventListener('click',function(e){if(document.body.classList.contain
 
 
 LOGIN = """{% extends 'base.html' %}{% block body %}<div class="card" style="max-width:360px;margin:60px auto">
-<h1>Admin Login</h1><form method="post" data-full="1"><input type="hidden" name="csrf" value="{{ csrf() }}">
+<h1>{{ gs('shop_name') }}</h1><p class="mu" style="margin:0 0 6px">Admin Login</p><form method="post" data-full="1"><input type="hidden" name="csrf" value="{{ csrf() }}">
 <label>Username</label><input name="u" autocomplete="username"><label>Password</label><input name="p" type="password" autocomplete="current-password">
 <button style="width:100%">Login</button></form></div>{% endblock %}"""
 
@@ -198,12 +223,11 @@ SETTINGS = """{% extends 'base.html' %}{% block body %}<div class="ph"><h1>Setti
 <label>WhatsApp support</label><select name="support_wa_on"><option value="1" {{ 'selected' if gs('support_wa_on')=='1' }}>ON</option><option value="0" {{ 'selected' if gs('support_wa_on')!='1' }}>OFF</option></select>
 <label>WhatsApp number (with country code)</label><input name="support_wa" value="{{ gs('support_wa') }}" placeholder="919XXXXXXXXX"></div>
 <div class="card"><h3>Payment System (UPI QR, automatic)</h3>
-<p class="mu">Built into the bot - no API, no server link, no token. Fill the account(s), choose which one is <b>ON</b>, press <b>Save &amp; Connect</b>. The QR is made from the ON account, the payment is detected automatically, then the key is delivered / wallet is credited.</p>
-<label>ON account (QR is created from this one)</label><select name="ps_active"><option value="" {{ 'selected' if gs('ps_active') not in ('paytm','fampay') }}>OFF</option><option value="paytm" {{ 'selected' if gs('ps_active')=='paytm' }}>Paytm</option><option value="fampay" {{ 'selected' if gs('ps_active')=='fampay' }}>FamPay</option></select>
-<p class="mu" style="margin-top:14px"><b>PAYTM</b></p>
-<label>Paytm Merchant ID (MID)</label><input name="ps_pt_mid" value="{{ gs('ps_pt_mid') }}" autocomplete="off">
-<label>Paytm UPI ID</label><input name="ps_pt_upi" value="{{ gs('ps_pt_upi') }}" placeholder="name@paytm" autocomplete="off">
-<label>Paytm shop name</label><input name="ps_pt_shop" value="{{ gs('ps_pt_shop') }}" placeholder="{{ gs('shop_name') }}">
+<p class="mu">Choose <b>Paytm Gateway</b> (URL + API token of your gateway site) or the built-in FamPay. Fill the account(s), choose which one is <b>ON</b>, press <b>Save &amp; Connect</b>. The QR is made from the ON account, the payment is detected automatically, then the key is delivered / wallet is credited.</p>
+<label>ON account (QR is created from this one)</label><select name="ps_active"><option value="" {{ 'selected' if gs('ps_active') not in ('gateway','paytm','fampay') }}>OFF</option><option value="gateway" {{ 'selected' if gs('ps_active') in ('gateway','paytm') }}>Paytm Gateway (URL + API token)</option><option value="fampay" {{ 'selected' if gs('ps_active')=='fampay' }}>FamPay</option></select>
+<p class="mu" style="margin-top:14px"><b>PAYTM GATEWAY</b> - put your Paytm MID, UPI ID and shop name on your payment-gateway site once, create an API key there, then paste only the URL and the token here.</p>
+<label>Gateway URL</label><input name="ps_gw_url" value="{{ gs('ps_gw_url') }}" placeholder="http://paygatway.shop" autocomplete="off">
+<label>API token</label><input name="ps_gw_token" type="password" value="{{ gs('ps_gw_token') }}" placeholder="paste the API key" autocomplete="off">
 <p class="mu" style="margin-top:14px"><b>FAMPAY</b></p>
 <label>FamPay Gmail</label><input name="ps_fp_gmail" value="{{ gs('ps_fp_gmail') }}" placeholder="you@gmail.com" autocomplete="off">
 <label>Gmail App Password (16 letters)</label><input name="ps_fp_pw" type="password" value="{{ gs('ps_fp_pw') }}" autocomplete="off">
@@ -240,7 +264,7 @@ SETTINGS = """{% extends 'base.html' %}{% block body %}<div class="ph"><h1>Setti
 <div class="card"><h3>Store screen &amp; sign-up</h3>
 <label>Phone number verification at /start</label><select name="verify_on"><option value="1" {{ 'selected' if gs('verify_on')!='0' }}>ON (ask phone number)</option><option value="0" {{ 'selected' if gs('verify_on')=='0' }}>OFF (no phone needed)</option></select>
 <label>Shop screen lines (one per line, shown under "Product Lineup")</label><textarea name="shop_bullets" rows="5">{{ gs('shop_bullets') }}</textarea>
-<p class="mu"><b>Premium emoji:</b> type a normal emoji (🔑 🔥 🛡 🚫 💎 ...) - if that emoji has a premium ID in main.py it becomes premium automatically.
+<p class="mu"><b>Premium emoji:</b> type a normal emoji (🔑 🔥 🛡 🚫 💎 ...) - if that emoji has a premium ID in rgbot_run.py it becomes premium automatically.
 Or write <code>🔥{6141106778563158041}</code> (emoji + <b>{premium ID}</b>) to use any premium emoji you want.</p></div>
 <div class="card"><h3>Manual payments (UPI / Binance)</h3>
 <p class="mu">Customer pays, taps <b>I Have Paid</b>, sends the transaction ID, and YOU get a notification with Approve / Reject.</p>
@@ -289,12 +313,12 @@ PROFILE = """{% extends 'base.html' %}{% block body %}{% set u = d.u %}
 <div class="card"><h3>Order history ({{ d.hacks }})</h3><div class="tw"><table><tr><th>Date</th><th>Order</th><th>Product</th><th>Plan</th><th>Price</th><th>Key</th></tr>{% for o in d.orders %}<tr><td>{{ o.created|dts }}</td><td><code>{{ o.order_no }}</code></td><td>{{ o.product }}</td><td>{{ o.plan }}</td><td>{{ u.symbol }}{{ '%.2f'|format(o.price) }}</td><td><code>{{ o.key }}</code></td></tr>{% endfor %}{% if not d.orders %}<tr><td colspan="6" class="mu">No orders.</td></tr>{% endif %}</table></div></div>
 <div class="card"><h3>Deposit history</h3><div class="tw"><table><tr><th>Date</th><th>Amount</th><th>Status</th><th>Transaction / UTR</th></tr>{% for x in d.deposits %}<tr><td>{{ x.created|dts }}</td><td>{{ u.symbol }}{{ '%.2f'|format(x.amount) }}</td><td><span class="bd {{ 'ok' if x.status=='paid' else 'no' if x.status in ('rejected','cancelled') else '' }}">{{ x.status }}</span></td><td><code>{{ x.utr or '-' }}</code></td></tr>{% endfor %}{% if not d.deposits %}<tr><td colspan="4" class="mu">No deposits.</td></tr>{% endif %}</table></div></div>
 {% if d.refs %}<div class="card"><h3>People referred ({{ d.nrefs }})</h3><div class="tw"><table><tr><th>ID</th><th>Name</th><th>Joined</th></tr>{% for r in d.refs %}<tr><td><a class="lk" href="/users/{{ r.id }}"><code>{{ r.id }}</code></a></td><td>{{ r.name }}{% if r.username %} <span class="mu">@{{ r.username }}</span>{% endif %}</td><td>{{ r.joined|dts }}</td></tr>{% endfor %}</table></div></div>{% endif %}
-<div class="card" id="rgapi"><h3>🔑 RGAPI System (reseller API)</h3>
+<div class="card" id="rgapi"><h3>🔑 API System (reseller API)</h3>
 <p class="mu">Status: <b class="{{ 'ok' if u.api_on else 'no' }}">{{ 'ON' if u.api_on else 'OFF' }}</b>{% if u.api_on %} &middot; API orders: <b>{{ u.api_cnt or 0 }}</b> &middot; last used: {{ u.api_last|dts if u.api_last else 'never' }}{% if u.api_ip %} ({{ u.api_ip }}){% endif %}{% endif %}</p>
 {% if u.api_on %}<label>Server URL</label><input readonly value="{{ public_url() }}" onclick="this.select()"><label>API token</label><input readonly value="{{ u.api_token }}" onclick="this.select()">
-<p class="mu">He sees a <b>RGAPI System</b> button in My Profile (above Back) with his token, product / plan IDs and the API docs.</p>{% endif %}
+<p class="mu">He sees a <b>API System</b> button in My Profile (above Back) with his token, product / plan IDs and the API docs.</p>{% endif %}
 <form method="post" action="/users/{{ u.id }}" class="row"><input type="hidden" name="csrf" value="{{ csrf() }}">
-{% if u.api_on %}<button name="a" value="rgapi_off" class="red">Turn OFF</button><button name="a" value="rgapi_regen" onclick="return confirm('New token? The old one stops working at once.')">New token</button>{% else %}<button name="a" value="rgapi_on">Turn ON RGAPI</button>{% endif %}</form></div>
+{% if u.api_on %}<button name="a" value="rgapi_off" class="red">Turn OFF</button><button name="a" value="rgapi_regen" onclick="return confirm('New token? The old one stops working at once.')">New token</button>{% else %}<button name="a" value="rgapi_on">Turn ON API</button>{% endif %}</form></div>
 <div class="card" id="custom"><h3>🎯 Product Customize</h3>
 <p class="mu">Set a special price for THIS {{ u.role }} only. Leave a box empty = normal price. Prices are in ₹ (base currency); the bot converts to his currency automatically. {% if ncust %}<b>{{ ncust }} custom price(s) active.</b>{% endif %}</p>
 <details {{ 'open' if ncust else '' }}><summary style="cursor:pointer;font-weight:700;margin-bottom:10px">Show all products &amp; plans ({{ prods|length }})</summary>
@@ -382,7 +406,7 @@ PRODUCT = """{% extends 'base.html' %}{% block body %}<h1>{{ p.name }}</h1>
 <td>{% set pp_ = pl.name|pp %}{% if pp_ %}<input form="{{ fid }}" name="dur" value="{{ pp_[0] }}" style="width:70px"> <select form="{{ fid }}" name="unit" style="width:90px"><option value="hours" {{ 'selected' if pp_[1]=='hours' }}>Hours</option><option value="days" {{ 'selected' if pp_[1]=='days' }}>Days</option></select>{% else %}<input form="{{ fid }}" name="name" value="{{ pl.name }}">{% endif %}</td><td class="mu">{% if pl.api_plan_id %}₹{{ '%.2f'|format(pl.base_price) }}<br>API #{{ pl.api_plan_id }}{% else %}-{% endif %}</td><td><input form="{{ fid }}" name="price" value="{{ pl.price }}" style="width:80px"></td><td><input form="{{ fid }}" name="rprice" value="{{ pl.rprice }}" style="width:80px"></td>
 <td><select form="{{ fid }}" name="active"><option value="1" {{ 'selected' if pl.active }}>Yes</option><option value="0" {{ 'selected' if not pl.active }}>No</option></select></td>
 <td><select form="{{ fid }}" name="oos" style="min-width:120px"><option value="0" {{ 'selected' if not pl.oos }}>✅ In stock</option><option value="1" {{ 'selected' if pl.oos }}>❌ Out of Stock</option></select></td>
-<td>{% if pl.oos %}<span class="bd no">OUT OF STOCK</span><br>{% endif %}{% if pl.api_plan_id %}{{ pl.mkeys }} manual, then API / {{ pl.sold }}<br><a class="lk" href="/plans/{{ pl.id }}">Add / manage keys</a><br><span class="mu">{{ 'price: manual' if pl.manual else 'price: auto' }}</span>{% else %}{{ pl.stock if not pl.oos else 0 }} / {{ pl.sold }}<br><a class="lk" href="/plans/{{ pl.id }}">Manage keys</a>{% endif %}</td>
+<td>{% if pl.oos %}<span class="bd no">OUT OF STOCK</span><br>{% endif %}{% if pl.api_plan_id %}auto / {{ pl.sold }}<br><span class="mu">{{ 'price: manual' if pl.manual else 'price: auto' }}</span>{% else %}{{ pl.stock if not pl.oos else 0 }} / {{ pl.sold }}<br><a class="lk" href="/plans/{{ pl.id }}">Manage keys</a>{% endif %}</td>
 <td style="white-space:nowrap"><form id="{{ fid }}" method="post" style="display:inline;margin:0"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="plan_id" value="{{ pl.id }}">
 <button name="a" value="saveplan" style="margin:0">Save</button> {% if pl.oos %}<button name="a" value="instock" class="grn" style="margin:0" title="sell this plan again">In stock</button>{% else %}<button name="a" value="outstock" class="red" style="margin:0" title="show Out of Stock in the bot">Out of Stock</button>{% endif %} {% if pl.api_plan_id and pl.manual %}<button name="a" value="autoprice" style="margin:0" title="go back to the automatic % price">Auto</button> {% endif %}<button name="a" value="delplan" class="red" style="margin:0" onclick="return confirm('Delete plan and unsold keys?')">X</button></form></td></tr>{% endfor %}</table></div>
 <div class="card"><h3>Add plans</h3><form method="post"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="a" value="addplans">
@@ -393,8 +417,7 @@ document.getElementById('rows').appendChild(d)}addRow();</script>
 <button>Save plans</button></form></div>{% endblock %}"""
 
 PLAN = """{% extends 'base.html' %}{% block body %}<h1>{{ pl.pname }} · {{ pl.name }}</h1>
-<p class="mu"><a class="lk" href="/products/{{ pl.product_id }}">← back to product</a> · {% if pl.api_plan_id %}Manual keys left: <b>{{ pl.mkeys }}</b>{% else %}In stock: <b>{{ pl.stock }}</b>{% endif %}</p>
-{% if pl.api_plan_id %}<div class="card"><p class="mu">This plan is connected to the <b>panel API</b>. Keys you add here are sold <b>FIRST</b> (to the bot, wallet, UPI/QR and RGAPI buyers). When they are all sold, the key is delivered from the <b>panel API</b> automatically &mdash; the plan never shows Out of Stock because of this. Delete a key here and it will not be sold.</p></div>{% endif %}
+<p class="mu"><a class="lk" href="/products/{{ pl.product_id }}">← back to product</a> · In stock: <b>{{ pl.stock }}</b></p>
 <div class="card"><h3>Add keys</h3><form method="post"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="a" value="add">
 <label>One key per line (duplicates are skipped)</label><textarea name="keys" rows="8" required></textarea><button>Add keys</button></form></div>
 <div class="card tw"><h3>Unsold keys (first 200)</h3><table>{% for k in keys %}<tr><td><code>{{ k.code }}</code></td><td>
@@ -468,7 +491,7 @@ The customer taps a category and sees only the products of that category. Make a
 <div class="card"><h3>Category screen text</h3><form method="post"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="a" value="text">
 <label>Title (empty = shop name)</label><input name="cat_title" value="{{ gs('cat_title') }}" placeholder="{{ gs('shop_name') }}">
 <label>Lines under the title (one per line)</label><textarea name="cat_text" rows="4">{{ gs('cat_text') }}</textarea>
-<p class="mu"><b>Premium emoji in the lines:</b> type a normal emoji - if it has a premium ID in main.py it becomes premium automatically. Or write <code>🔥{6141106778563158041}</code> (emoji + <b>{premium ID}</b>) for any premium emoji you want.</p>
+<p class="mu"><b>Premium emoji in the lines:</b> type a normal emoji - if it has a premium ID in rgbot_run.py it becomes premium automatically. Or write <code>🔥{6141106778563158041}</code> (emoji + <b>{premium ID}</b>) for any premium emoji you want.</p>
 <label>Button name for products without a category</label><input name="cat_other_name" value="{{ gs('cat_other_name') }}">
 <button>Save text</button></form></div>{% endblock %}"""
 NEWPRODUCT = '{% extends \'base.html\' %}{% block body %}<h1>Add product</h1>\n<div class="card"><form method="post"><input type="hidden" name="csrf" value="{{ csrf() }}">\n<label>Product name</label><input name="name" required placeholder="e.g. Br Mods Pc Emulator">\n<label>Update group link (Join Telegram button after purchase) - optional</label><input name="link" placeholder="https://t.me/yourgroup">\n<label>Premium emoji ID for this product - optional</label><input name="emoji_id" inputmode="numeric" placeholder="premium emoji ID">\n<label>Category - optional</label><select name="cat_id"><option value="0">- none -</option>{% for c in cats() %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select>\n<h3>Plans</h3><p class="mu">Duration + Hours/Days, then User price and Reseller price (INR). Press <b>+ Add another plan</b> for more. Reseller price empty = same as user price.</p>\n<div id="rows"></div><button type="button" onclick="addRow()" style="margin:6px 0">+ Add another plan</button>\n<script>function addRow(){var d=document.createElement(\'div\');d.className=\'row\';d.style.cssText=\'flex-wrap:wrap;gap:6px;margin:8px 0\';\nd.innerHTML=\'<input name="dur" type="number" min="1" step="1" placeholder="Duration" style="width:95px;flex:none" required><select name="unit" style="width:95px;flex:none"><option value="hours">Hours</option><option value="days" selected>Days</option></select><input name="uprice" placeholder="User price" style="width:110px;flex:none" required><input name="rprice" placeholder="Reseller price" style="width:125px;flex:none"><button type="button" class="red" style="margin:0" onclick="this.parentNode.remove()">X</button>\';\ndocument.getElementById(\'rows\').appendChild(d)}addRow();</script>\n<button>Save product</button></form></div>{% endblock %}'
@@ -511,7 +534,7 @@ BOTCFG = """{% extends 'base.html' %}{% block body %}<h1>Bot Token &amp; Admin</
 <button>Save name</button></form></div>{% endblock %}"""
 
 TG_LOGIN = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RG Admin</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<title>{{ gs('shop_name') }} Admin</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>body{margin:0;background:#090b11;color:#e9edf8;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;text-align:center}
 .c{padding:24px}.s{width:38px;height:38px;border:4px solid #222b41;border-top-color:#6366f1;border-radius:50%;margin:0 auto 14px;animation:r 1s linear infinite}@keyframes r{to{transform:rotate(360deg)}}
 a{color:#8b9cff}</style></head><body><div class="c"><div class="s" id="sp"></div><div id="m">Signing in…</div></div>
@@ -546,22 +569,34 @@ BANNED_PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="vi
 @keyframes p{0%,100%{background:#7f0d0d}50%{background:#c81e1e}}.c{padding:28px;max-width:380px}h1{font-size:30px;margin:10px 0}.i{font-size:64px}</style></head>
 <body><div class="c"><div class="i">🚨</div><h1>ACCESS BLOCKED</h1><p>This device has been <b>banned</b>.<br>The owner denied this login attempt.</p></div></body></html>"""
 
-RGAPIADM = """{% extends 'base.html' %}{% block body %}<div class="ph"><h1>🔑 RGAPI</h1><span class="mu">{{ on|length }} active</span></div>
+RGAPIADM = """{% extends 'base.html' %}{% block body %}<div class="ph"><h1>🔑 API</h1><span class="mu">{{ on|length }} active</span></div>
 <div class="card"><h3>Give a user / reseller API access</h3>
-<p class="mu">Search by Telegram (chat) ID, name, @username or phone number, then press <b>Turn ON</b>. He gets an <b>RGAPI System</b> button in My Profile (above Back). His bot connects with: <b>Server URL</b> <code>{{ public_url() }}</code> + his <b>API token</b>.</p>
+<p class="mu">Search by Telegram (chat) ID, name, @username or phone number, then press <b>Turn ON</b>. He gets an <b>API System</b> button in My Profile (above Back). His bot connects with: <b>Server URL</b> <code>{{ public_url() }}</code> + his <b>API token</b>.</p>
 <form class="row" method="get"><input name="q" value="{{ q }}" placeholder="Chat ID / name / phone / @username" autofocus><button style="margin:0">Search</button></form>
-{% if q %}<div class="tw"><table><tr><th>ID</th><th>Name</th><th>Phone</th><th>Account</th><th>RGAPI</th><th></th></tr>
+{% if q %}<div class="tw"><table><tr><th>ID</th><th>Name</th><th>Phone</th><th>Account</th><th>API</th><th></th></tr>
 {% for u in found %}<tr><td><a class="lk" href="/users/{{ u.id }}"><code>{{ u.id }}</code></a></td><td><b>{{ u.name }}</b>{% if u.username %}<br><span class="mu">@{{ u.username }}</span>{% endif %}</td><td>{{ u.phone or '-' }}</td><td>{{ u.role }}</td>
 <td><span class="bd {{ 'ok' if u.api_on else 'no' }}">{{ 'ON' if u.api_on else 'OFF' }}</span></td>
 <td><form method="post" action="/users/{{ u.id }}" style="margin:0"><input type="hidden" name="csrf" value="{{ csrf() }}">{% if u.api_on %}<button name="a" value="rgapi_off" class="red" style="margin:0">Turn OFF</button>{% else %}<button name="a" value="rgapi_on" style="margin:0">Turn ON</button>{% endif %}</form></td></tr>{% endfor %}
 {% if not found %}<tr><td colspan="6" class="mu">Nobody found.</td></tr>{% endif %}</table></div>{% endif %}</div>
-<div class="card"><h3>Users with RGAPI ON</h3><div class="tw"><table><tr><th>ID</th><th>Name</th><th>Account</th><th>Balance</th><th>API orders</th><th>API spent</th><th>Last used</th><th></th></tr>
+<div class="card"><h3>Users with API ON</h3><div class="tw"><table><tr><th>ID</th><th>Name</th><th>Account</th><th>Balance</th><th>API orders</th><th>API spent</th><th>Last used</th><th></th></tr>
 {% for u in on %}<tr><td><a class="lk" href="/users/{{ u.id }}#rgapi"><code>{{ u.id }}</code></a></td><td><b>{{ u.name }}</b>{% if u.username %}<br><span class="mu">@{{ u.username }}</span>{% endif %}</td><td>{{ u.role }}</td><td>{{ u.symbol }}{{ '%.2f'|format(u.balance) }}</td><td>{{ u.api_orders }}</td><td>{{ u.symbol }}{{ '%.2f'|format(u.api_spent) }}</td>
 <td>{{ u.api_last|dts if u.api_last else 'never' }}{% if u.api_ip %}<br><span class="mu">{{ u.api_ip }}</span>{% endif %}</td>
 <td><form method="post" action="/users/{{ u.id }}" style="margin:0"><input type="hidden" name="csrf" value="{{ csrf() }}"><button name="a" value="rgapi_off" class="red" style="margin:0">Turn OFF</button></form></td></tr>{% endfor %}
-{% if not on %}<tr><td colspan="8" class="mu">Nobody yet. Search a user above and turn RGAPI ON.</td></tr>{% endif %}</table></div></div>{% endblock %}"""
+{% if not on %}<tr><td colspan="8" class="mu">Nobody yet. Search a user above and turn API ON.</td></tr>{% endif %}</table></div></div>{% endblock %}"""
 
-app.jinja_loader = DictLoader({"rgapiadm.html": RGAPIADM, "categories.html": CATS, "botcfg.html": BOTCFG, "panel.html": PANEL, "panelprod.html": PANELPROD, "find.html": FIND, "newproduct.html": NEWPRODUCT, "payments.html": PAYMENTS, "coupons.html": COUPONS, "backup.html": BACKUP, "broadcast.html": BROADCAST,"products.html": PRODUCTS, "assign.html": ASSIGN, "product.html": PRODUCT, "plan.html": PLAN, "deposits.html": DEPOSITS, "orders.html": ORDERS,"base.html": BASE, "login.html": LOGIN, "home.html": HOME, "emojis.html": EMOJIS, "settings.html": SETTINGS, "users.html": USERS, "profile.html": PROFILE})
+ADMINSPG = """{% extends 'base.html' %}{% block body %}<div class="ph"><h1>👥 Admins</h1><span class="mu">{{ ids|length + 1 }} total</span></div>
+<div class="card"><h3>👑 Owner</h3><p class="mu">The main admin (set when the bot was made). Cannot be removed here.</p><b><code>{{ owner }}</code></b> <span class="mu">{{ owner_name }}</span></div>
+<div class="card"><h3>🛡 Extra admins</h3>
+<p class="mu">An extra admin (your second ID, a friend or a partner) can use /admin and /website in the bot, see orders and handle users. Only the owner can add or remove admins.</p>
+<div class="tw"><table><tr><th>Telegram ID</th><th>Name</th><th></th></tr>
+{% for i, nm in ids %}<tr><td><code>{{ i }}</code></td><td>{{ nm }}</td><td><form method="post" action="/admins/remove" style="margin:0" onsubmit="return confirm('Remove this admin?')"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="uid" value="{{ i }}"><button class="red">Remove</button></form></td></tr>
+{% else %}<tr><td colspan="3" class="mu">No extra admin yet.</td></tr>{% endfor %}</table></div></div>
+<div class="card"><h3>➕ Add admin</h3>
+<form method="post" action="/admins/add"><input type="hidden" name="csrf" value="{{ csrf() }}"><label>Telegram ID (numbers only)</label><input name="uid" inputmode="numeric" pattern="[0-9]{5,15}" required placeholder="e.g. 123456789">
+<button>Add admin</button></form>
+<p class="mu">He must press /start in this bot once so the bot can message him. After adding he gets a message and the /admin /website commands.</p></div>{% endblock %}"""
+
+app.jinja_loader = DictLoader({"adminspg.html": ADMINSPG, "rgapiadm.html": RGAPIADM, "categories.html": CATS, "botcfg.html": BOTCFG, "panel.html": PANEL, "panelprod.html": PANELPROD, "find.html": FIND, "newproduct.html": NEWPRODUCT, "payments.html": PAYMENTS, "coupons.html": COUPONS, "backup.html": BACKUP, "broadcast.html": BROADCAST,"products.html": PRODUCTS, "assign.html": ASSIGN, "product.html": PRODUCT, "plan.html": PLAN, "deposits.html": DEPOSITS, "orders.html": ORDERS,"base.html": BASE, "login.html": LOGIN, "home.html": HOME, "emojis.html": EMOJIS, "settings.html": SETTINGS, "users.html": USERS, "profile.html": PROFILE})
 
 
 def csrf():
@@ -595,7 +630,7 @@ def guard():
         return
     dev = dev_id()
     # Telegram-verified admins (tg_login / tg_auth) are never blocked by a ban made against somebody else
-    if request.endpoint in ("tg_login", "tg_auth"):
+    if request.endpoint in ("tg_login", "tg_auth", "owner_enter"):
         return
     if not session.get("ok") and secure.is_blocked(dev, client_ip()):      # signed-in admins are never locked out by a shared-IP ban
         return Response(BANNED_PAGE, 403, mimetype="text/html")
@@ -683,6 +718,25 @@ def login_status():
         session.clear()
         return jsonify(st="no")
     return jsonify(st=p["st"])
+
+
+@app.route("/owner-enter")
+def owner_enter():
+    """v19 part 10: the website OWNER enters this bot panel with one tap (no password, no device approval).
+    The link is made by the website (Admin > Bots > Open panel) and is signed with this bot's own secret; valid 10 minutes."""
+    t = request.args.get("t", "")
+    try:
+        exp, sig = t.split(".", 1)
+        good = hmac.new((app.secret_key or "").encode(), ("owner-enter|" + exp).encode(), "sha256").hexdigest()
+        if int(exp) < time.time() or not hmac.compare_digest(sig, good):
+            raise ValueError
+    except Exception:
+        return Response("This owner link is expired or wrong. Open it again from the website (Admin > Bots > Open panel).", 403, mimetype="text/plain")
+    session.clear()
+    session["ok"] = True
+    session["owner"] = True
+    session.permanent = True
+    return redirect("/")
 
 
 @app.route("/tg-login")
@@ -829,6 +883,41 @@ def emoji_clear(k):
         c.execute("UPDATE emojis SET eid='' WHERE k=?", (k,))
     db.emoji_clear()
     return redirect("/emojis")
+
+
+@app.route("/admins")
+def admins_page():
+    ids = [(i, bot._name(i)) for i in secure.admin_ids()]
+    return page("adminspg", tab="admins", ids=ids, owner=secure.owner_id() or "-", owner_name=bot._name(secure.owner_id()) if secure.owner_id() else "",
+                title="Admins")
+
+
+@app.route("/admins/add", methods=["POST"])
+def admins_add():
+    uid = (request.form.get("uid") or "").strip()
+    if not re.fullmatch(r"\d{5,15}", uid):
+        flash("Telegram ID must be 5-15 digits.")
+        return redirect("/admins")
+    ok, msg = secure.add_admin(int(uid))
+    if not ok:
+        flash("⚠️ " + msg)
+        return redirect("/admins")
+    r = bot.send(int(uid), "✅ <b>You are now an admin.</b>\nPress /start — then use /admin or /website.")
+    bot.safe(secure.sync_commands, int(uid))
+    flash("✅ Admin added: %s" % uid + ("" if (r or {}).get("ok") else " — Telegram could not message him yet: he must press /start in this bot once."))
+    return redirect("/admins")
+
+
+@app.route("/admins/remove", methods=["POST"])
+def admins_remove():
+    uid = (request.form.get("uid") or "").strip()
+    if uid.isdigit() and secure.remove_admin(int(uid)):
+        bot.safe(secure.sync_commands, int(uid))
+        bot.safe(bot.send, int(uid), "⛔ Your admin access was removed.")
+        flash("Admin removed: %s" % uid)
+    else:
+        flash("That ID is not an extra admin.")
+    return redirect("/admins")
 
 
 @app.route("/botcfg")
@@ -978,14 +1067,14 @@ def user_action(uid):
             vals = {int(k[3:]): v for k, v in request.form.items() if k.startswith("cp_") and k[3:].isdigit()}
             s, cl, bad = db.save_user_prices(uid, vals)
             flash(f"✅ Saved {s} custom price(s)" + (f", {cl} reset to normal" if cl else "") + (f", {bad} invalid ignored (use a number above 0)" if bad else ""))
-    if a in ("rgapi_on", "rgapi_off", "rgapi_regen"):            # V20: RGAPI switch on a user's profile / the RGAPI page
+    if a in ("rgapi_on", "rgapi_off", "rgapi_regen"):            # V20: API switch on a user's profile / the API page
         if a == "rgapi_on":
             if rgapi.enable(uid):
-                flash("✅ RGAPI is ON for this user. He now sees the RGAPI System button in My Profile.")
-                bot.safe(bot.send, uid, "🔑 <b>RGAPI System activated!</b>\nOpen <b>My Profile</b> → <b>RGAPI System</b> to get your API token, product IDs and connection guide.")
+                flash("✅ API is ON for this user. He now sees the API System button in My Profile.")
+                bot.safe(bot.send, uid, "🔑 <b>API System activated!</b>\nOpen <b>My Profile</b> → <b>API System</b> to get your API token, product IDs and connection guide.")
         elif a == "rgapi_off":
             rgapi.disable(uid)
-            flash("RGAPI turned OFF - his token stops working at once.")
+            flash("API turned OFF - his token stops working at once.")
         else:
             rgapi.regen(uid)
             flash("✅ New API token created. The old token no longer works.")
@@ -1348,7 +1437,7 @@ def backup_page():
 @app.route("/backup/download")
 def backup_download():
     return Response(backup.snapshot(), mimetype="application/gzip",
-                    headers={"Content-Disposition": "attachment; filename=rg_backup_" + time.strftime("%Y%m%d_%H%M") + ".db.gz"})
+                    headers={"Content-Disposition": "attachment; filename=backup_" + time.strftime("%Y%m%d_%H%M") + ".db.gz"})
 
 
 BC = {"last": ""}
@@ -1410,14 +1499,20 @@ def pay_status(token):
 @app.route("/paysys/connect", methods=["POST"])
 def paysys_connect():
     f = request.form
-    keys = ("ps_active", "ps_pt_mid", "ps_pt_upi", "ps_pt_shop",
+    keys = ("ps_active", "ps_gw_url", "ps_gw_token",
             "ps_fp_gmail", "ps_fp_pw", "ps_fp_upi", "ps_fp_shop", "pay_expire")
     for k in keys:
         if k not in f:
             continue
         v = f[k].strip()
-        if k == "ps_active" and v not in ("", "paytm", "fampay"):
+        if k == "ps_active" and v not in ("", "gateway", "fampay"):
             continue
+        if k == "ps_gw_type" and v not in ("paytm", "fampay"):
+            continue
+        if k == "ps_gw_url":
+            v = v.rstrip("/")
+            if v and not v.startswith(("http://", "https://")):
+                v = "https://" + v
         if k == "pay_expire" and not (v.isdigit() and 1 <= int(v) <= 60):
             continue
         if k == "ps_fp_pw":
@@ -1612,7 +1707,7 @@ def panel_products():
 def rgapi_admin():
     q = request.args.get("q", "").strip()
     found = db.search_users(q, "all", "new", 15, 0)[0] if q else []
-    return page("rgapiadm", q=q, found=found, on=rgapi.enabled_users(), tab="rgapi", title="RGAPI")
+    return page("rgapiadm", q=q, found=found, on=rgapi.enabled_users(), tab="rgapi", title="API")
 
 
 @app.route("/panel/add", methods=["POST"])

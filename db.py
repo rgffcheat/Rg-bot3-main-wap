@@ -2,6 +2,9 @@ import sqlite3, os, time, random, secrets
 from contextlib import contextmanager
 
 DB_PATH = os.getenv("DB_PATH", "data.db")
+# PART 2 (white label): the shop name the reseller typed when he made the bot (passed by the website as SHOP_NAME)
+ENV_SHOP = " ".join((os.getenv("SHOP_NAME") or "").split())[:40]
+DEFAULT_SHOP = ENV_SHOP or "MY SHOP"
 
 # key: (fallback emoji, where it is used)
 EMOJI_DEFAULTS = {
@@ -177,7 +180,7 @@ SETTINGS_DEFAULTS = {
     "fb_e_qty": "",
     "fb_e_key": "",
     "fb_e_status": "",
-    "shop_name": "RG CHEAT SHOP",
+    "shop_name": DEFAULT_SHOP,
     "min_dep": "1",
     "max_dep": "10000",
     "ref_reward": "2",
@@ -188,7 +191,7 @@ SETTINGS_DEFAULTS = {
     "tutorial_url": "",
     "update_url": "",
     "upi_id": "",
-    "upi_name": "RG CHEAT SHOP",
+    "upi_name": DEFAULT_SHOP,
     "pay_other_text": "",
     "ref_percent": "5",
     "maint": "0",
@@ -196,16 +199,15 @@ SETTINGS_DEFAULTS = {
     "low_stock": "3",
     "ps_active": "",
     "ps_connected": "0",
-    "ps_pt_mid": "",
-    "ps_pt_upi": "",
-    "ps_pt_shop": "",
+    "ps_gw_url": "",
+    "ps_gw_token": "",
     "ps_fp_gmail": "",
     "ps_fp_pw": "",
     "ps_fp_upi": "",
     "ps_fp_shop": "",
     "pay_expire": "5",
     "exp5_done": "0",
-    "pay_name": "RG CHEAT SHOP",
+    "pay_name": DEFAULT_SHOP,
     "pay_upi_on": "1",
     "pay_binance_on": "1",
     "binance_text": "",
@@ -418,6 +420,29 @@ def put(k, v):
     _gc.clear()
 
 
+def brand():
+    """the shop name shown everywhere (A to Z): what is saved in Settings, else the name typed at bot creation"""
+    return (get("shop_name") or "").strip() or DEFAULT_SHOP
+
+
+def apply_env_branding():
+    """PART 2: the website passes SHOP_NAME (shop name) every time the bot starts.
+    When that value is NEW or CHANGED (first start, or the reseller edited it on the website) it is written into the bot:
+    shop name, UPI payee name, payment-page name. A name typed inside the bot panel later is kept until the website value changes again."""
+    if not ENV_SHOP:
+        return False
+    if get("env_shop_name") == ENV_SHOP:
+        return False
+    old = (get("shop_name") or "").strip()
+    put("shop_name", ENV_SHOP)
+    for k in ("upi_name", "pay_name"):
+        cur = (get(k) or "").strip()
+        if not cur or cur == old or cur in ("RG CHEAT SHOP", "MY SHOP"):
+            put(k, ENV_SHOP)
+    put("env_shop_name", ENV_SHOP)
+    return True
+
+
 def get_c(k, default="", ttl=4):
     """kept for old callers - get() is cached now"""
     return get(k, default)
@@ -425,7 +450,7 @@ def get_c(k, default="", ttl=4):
 
 # ---------- emojis ----------
 _ec = {"t": 0, "d": {}}
-CODE_EMOJI = {}          # premium emoji IDs written in main.py (win over website values)
+CODE_EMOJI = {}          # premium emoji IDs written in rgbot_run.py (win over website values)
 CODE_ALL_PRODUCTS = ""
 CODE_ALL_PLANS = ""
 
@@ -453,7 +478,7 @@ def emoji_direct(eid, fb=""):
 
 def emoji_map():
     """{normal emoji (without variation selector): premium ID}. Built from the slots that have a premium ID
-    (main.py PREMIUM_EMOJI). Used so a normal emoji typed in admin text / category names turns premium by itself."""
+    (rgbot_run.py PREMIUM_EMOJI). Used so a normal emoji typed in admin text / category names turns premium by itself."""
     emoji("top")
     if _ec.get("blocked"):
         return {}
@@ -476,7 +501,7 @@ def product_eid(p):
 
 
 def plans_eid():
-    """one premium emoji for every plan: main.py value first, else the website value"""
+    """one premium emoji for every plan: rgbot_run.py value first, else the website value"""
     return CODE_ALL_PLANS or get("emoji_all_plans").strip()
 
 
@@ -724,8 +749,7 @@ def product(pid):
 
 def plans_of(pid, active_only=True):
     q = """SELECT pl.*, CASE WHEN COALESCE(pl.oos,0)=1 THEN 0 WHEN pl.api_plan_id>0 THEN 999999 ELSE (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=0) END stock,
-           (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=1) sold,
-           (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=0) mkeys
+           (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=1) sold
            FROM plans pl WHERE pl.product_id=?"""
     if active_only:
         q += " AND pl.active=1"
@@ -736,8 +760,7 @@ def plans_of(pid, active_only=True):
 def plan(plid):
     with conn() as c:
         return c.execute("""SELECT pl.*, p.name pname, p.active pactive,
-            CASE WHEN COALESCE(pl.oos,0)=1 THEN 0 WHEN pl.api_plan_id>0 THEN 999999 ELSE (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=0) END stock,
-            (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=0) mkeys
+            CASE WHEN COALESCE(pl.oos,0)=1 THEN 0 WHEN pl.api_plan_id>0 THEN 999999 ELSE (SELECT COUNT(*) FROM keys k WHERE k.plan_id=pl.id AND k.used=0) END stock
             FROM plans pl JOIN products p ON p.id=pl.product_id WHERE pl.id=?""", (plid,)).fetchone()
 
 
@@ -804,10 +827,8 @@ def cp_get(uid, plid):
     return v[1] if v and v[0] == plid else ""
 
 
-def buy(uid, plan_id, coupon="", ext_price=None, soft=False):
+def buy(uid, plan_id, coupon="", ext_price=None):
     """Atomic purchase. ext_price = amount already paid by QR (wallet is not charged).
-    soft=True (plan connected to the panel API): if NO manual key is left, nothing is changed and ('nokey',) is returned,
-    so the caller can deliver the key from the panel API instead (manual keys are sold first, API after they finish).
     Returns ('ok', order, stock_left) | ('bal', price) | ('stock',) | ('gone',) | ('coupon', msg) | ('refund', amount)"""
     with conn() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -830,8 +851,6 @@ def buy(uid, plan_id, coupon="", ext_price=None, soft=False):
         if ext_price is None and u["balance"] < price:
             return ("bal", price)
         k = None if pl["oos"] else c.execute("SELECT id, code FROM keys WHERE plan_id=? AND used=0 ORDER BY id LIMIT 1", (plan_id,)).fetchone()
-        if not k and soft and not pl["oos"]:
-            return ("nokey",)                       # manual keys finished -> the caller buys from the panel API
         if not k:
             if ext_price is not None:
                 c.execute("UPDATE users SET balance=ROUND(balance+?,2), refund_hold=ROUND(COALESCE(refund_hold,0)+?,2) WHERE id=?", (ext_price, ext_price, uid))
@@ -848,8 +867,6 @@ def buy(uid, plan_id, coupon="", ext_price=None, soft=False):
         c.execute("INSERT INTO orders(order_no,user_id,product,plan,price,key,created) VALUES(?,?,?,?,?,?,?)",
                   (no, uid, pl["pname"], pl["name"], price, k["code"], now))
         left = c.execute("SELECT COUNT(*) FROM keys WHERE plan_id=? AND used=0", (plan_id,)).fetchone()[0]
-        if pl["api_plan_id"]:
-            left = 999999                           # API plan: when the manual keys finish the panel API keeps selling (no low-stock alert)
         order = {"order_no": no, "product": pl["pname"], "plan": pl["name"], "price": price, "key": k["code"],
                  "created": now, "plan_id": plan_id}
         return ("ok", order, left)

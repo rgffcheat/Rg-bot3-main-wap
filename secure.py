@@ -75,7 +75,13 @@ def sync_commands(only=None):
     if not b.TOKEN:
         return
     if only is None:
-        b.api("setMyCommands", commands=json.dumps(START_CMD), scope=json.dumps({"type": "default"}))
+        cmds = json.dumps(START_CMD)
+        for sc in ({"type": "default"}, {"type": "all_private_chats"}):
+            r = b.api("setMyCommands", commands=cmds, scope=json.dumps(sc))
+            if not r.get("ok"):
+                print("setMyCommands", sc["type"], "failed:", r.get("description"))
+        # make sure the blue "Menu" button shows the commands list for everybody
+        b.api("setChatMenuButton", menu_button=json.dumps({"type": "commands"}))
     targets = [only] if only else list({owner_id(), *admin_ids()})
     for uid in targets:
         if not uid:
@@ -84,7 +90,23 @@ def sync_commands(only=None):
         if is_admin(uid):
             b.api("setMyCommands", commands=json.dumps(ADMIN_CMDS), scope=sc)
         else:
-            b.api("deleteMyCommands", scope=sc)
+            # normal user: only /start (chat scope beats every other scope)
+            b.api("setMyCommands", commands=json.dumps(START_CMD), scope=sc)
+
+
+_USER_SYNCED = set()
+
+
+def sync_user(uid):
+    """called when a normal user presses /start: gives that chat the /start-only menu (once per run)."""
+    if not uid or uid in _USER_SYNCED or is_admin(uid):
+        return
+    _USER_SYNCED.add(uid)
+    try:
+        sync_commands(uid)
+    except Exception as e:
+        _USER_SYNCED.discard(uid)
+        print("sync_user:", e)
 
 
 def startup():

@@ -11,7 +11,7 @@ except Exception:  # QR is optional
     segno = None
 
 TOKEN = os.getenv("BOT_TOKEN", "")          # can be replaced any time from the website (Bot Token tab)
-ADMIN_ID = int(os.getenv("ADMIN_ID", "6739795427") or 0)
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or 0)
 API = f"https://api.telegram.org/bot{TOKEN}/"
 S = requests.Session()
 # V21: big connection pool (default is only 10 -> with many users connections were thrown away / rebuilt = slow)
@@ -362,7 +362,7 @@ def _auto_emoji(s):
 
 def rich(text):
     """admin-written text -> Telegram HTML with premium emoji.
-    1) a normal emoji that has a premium ID (main.py PREMIUM_EMOJI) becomes premium automatically
+    1) a normal emoji that has a premium ID (rgbot_run.py PREMIUM_EMOJI) becomes premium automatically
     2) 🔥{6141106778563158041}  (emoji + {premium ID}) shows exactly that premium emoji"""
     text = text or ""
     res, last = [], 0
@@ -376,7 +376,7 @@ def rich(text):
 
 # ------------------------------------------------------------------ screens
 def menu_screen(u):
-    name = db.get("shop_name", "RG CHEAT SHOP")
+    name = db.brand()
     text = (
         f"{E('top')} ━━ {deep(name)} ━━ {E('top')}\n\n"
         f"{E('party')} Welcome back, <b><i>{esc(u['name'])}</i></b>\n\n"
@@ -521,8 +521,8 @@ def profile_screen(u):
     )
     rows = []
     try:
-        if u["api_on"] and PUBLIC_URL.startswith("https://"):          # V20: RGAPI System button (only when the owner switched it ON)
-            rows.append([{"text": "🔑 RGAPI System", "web_app": {"url": PUBLIC_URL + "/rgapi/login"}, "style": "primary"}])
+        if u["api_on"] and PUBLIC_URL.startswith("https://"):          # V20: API System button (only when the owner switched it ON)
+            rows.append([{"text": "🔑 API System", "web_app": {"url": PUBLIC_URL + "/rgapi/login"}, "style": "primary"}])
     except (KeyError, IndexError):
         pass
     rows.append([back_btn()])
@@ -605,7 +605,7 @@ def shop_entry(u):
 
 def cats_screen(u):
     """screen 'Choose Your Device Category' - one button per category (Website -> Categories)"""
-    shop = db.get("shop_name", "SHOP")
+    shop = db.brand()
     title = (db.get("cat_title") or "").strip() or shop
     text = f"{LINE}\n{E('cart')} {deep(title)} {E('cart')}\n{LINE}\n\n"
     lines = [rich(x.strip()) for x in db.get("cat_text").splitlines() if x.strip()]
@@ -629,7 +629,7 @@ def shop_screen(u, cid=None):
         cname = c["name"] if c else ""
     elif cid == 0:
         cname = db.get("cat_other_name") or "OTHER PRODUCTS"
-    text = f"{E('cart')} {deep(db.get('shop_name', 'SHOP'))}\n{LINE}\n\n{E('lineup')} <b>Product Lineup</b>"
+    text = f"{E('cart')} {deep(db.brand())}\n{LINE}\n\n{E('lineup')} <b>Product Lineup</b>"
     text += (f" · <b>{esc(cname)}</b>\n\n" if cname else "\n\n")
     bl = [f"➳ {rich(x.strip())}" for x in db.get("shop_bullets").splitlines() if x.strip()]
     if bl:
@@ -797,7 +797,7 @@ def send_payment(chat, mid, u, dep_id, amt):
     amount_txt = fmt(u, amt)
     if u["currency"] == "INR" and upi:
         uri = (f"upi://pay?pa={quote(upi, safe='@.-_')}&pn={quote(db.get('upi_name') or 'Shop')}"
-               f"&am={amt:.2f}&cu=INR&tn={quote('RG' + str(dep_id))}")
+               f"&am={amt:.2f}&cu=INR&tn={quote(re.sub(r'[^A-Za-z0-9]', '', db.brand())[:6].upper() + str(dep_id))}")
         cap = (f"{E('qr')} <b>PAY VIA UPI</b>\n━━━━━━━━━━━━━━━━━━━━\n"
                f"{E('money')} Amount: <b>{amount_txt}</b>\n"
                f"{E('check')} UPI ID: <code>{esc(upi)}</code>\n"
@@ -1417,8 +1417,8 @@ _busy_lock = threading.Lock()
 def do_buy(uid, plid, coupon="", ext_price=None, on_go=None):
     """ONE entry point for buying a key.
     - plan with keys in the database  -> db.buy (as before)
-    - plan connected to the panel API -> manual keys (if any were added) are sold FIRST; when they are finished
-      the money is reserved, the key is bought from the panel API, and the money is returned if the panel says no.
+    - plan connected to the panel API -> money is reserved, the key is bought from the panel API,
+      and the money is returned if the panel says no.
     Returns what db.buy returns, plus  ('apifail', reason, price, refunded)  and  ('busy',)."""
     pl = db.plan(plid)
     if not pl or not pl["api_plan_id"]:
@@ -1429,10 +1429,6 @@ def do_buy(uid, plid, coupon="", ext_price=None, on_go=None):
                 return ("busy",)
             _busy.add(uid)
     try:
-        # MANUAL KEYS FIRST: keys added by hand to this plan are sold first; only when they are finished the key comes from the panel API
-        r0 = db.buy(uid, plid, coupon, ext_price, soft=True)
-        if r0[0] != "nokey":
-            return r0
         r = db.api_reserve(uid, plid, coupon, ext_price)
         if r[0] != "go":
             return r
@@ -2196,6 +2192,8 @@ def on_message(m):
     if text.startswith("/start"):
         if secure.is_admin(uid):
             threading.Thread(target=safe, args=(secure.sync_commands, uid), daemon=True).start()
+        else:
+            threading.Thread(target=safe, args=(secure.sync_user, uid), daemon=True).start()   # users: only /start
         parts = text.split(maxsplit=1)
         ref = None
         deep_pid = None
@@ -2747,6 +2745,11 @@ def load_config():
     if t:
         TOKEN = t
         API = f"https://api.telegram.org/bot{TOKEN}/"
+    env_a = (os.getenv("ADMIN_ID") or "").strip()
+    if env_a.isdigit() and int(env_a) > 0 and db.get("env_admin_id") != env_a:
+        db.put("bot_admin_id", env_a)              # PART 2: chat ID typed / changed on the website wins once
+        db.put("env_admin_id", env_a)
+    db.apply_env_branding()                         # PART 2: shop name typed on the website
     a = db.get("bot_admin_id").strip()
     if a.lstrip("-").isdigit():
         ADMIN_ID = int(a)
